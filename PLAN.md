@@ -191,7 +191,7 @@ Each job card contains:
 - The examples import from "@omega/core". We never install that scope. We import the same names from "@future-agi/omega-core" and "@future-agi/omega-core/testing".
 
 ### Export verification
-Verified 2026-01-17 against installed `@future-agi/omega-core@1.5.0`:
+Verified 2026-12-17 against installed `@future-agi/omega-core@1.5.0`:
 ```
 defineWorkflow: function, AgentWorkflowRunner: function, toolStep: function, CommandSubagentRunner: function, runVerifiedTaskTree: function
 ```

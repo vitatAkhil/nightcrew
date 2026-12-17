@@ -45,7 +45,7 @@ nightcrew/
 
 ## How this was built
 Built during Night Shift (17-23 Dec 2026), in my own time, with no employer code, data or secrets.
-Main build tool: Tirion. Agents: Omega. Checks: SonarQube Cloud. Local model: Ollama.
+Main build tool: Tirion. Planning help (no code): Claude. Agents: Omega. Checks: SonarQube Cloud. Local model: Ollama.
 
 ## Development
 

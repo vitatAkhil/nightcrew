@@ -1,0 +1,186 @@
+# NightCrew Plan
+
+## Overview
+NightCrew is an automated agent team that performs routine developer tasks overnight on a target repository. The crew consists of five agents (Scout, Lead, Fixer, Checker, Reporter) that work sequentially and save progress to disk after each step.
+
+## Target Repository
+The target repository is `vitatAkhil/node-schedule`, cloned at `../node-schedule`. Its main branch is `master`.
+Settings in `.env`: `TARGET_REPO=vitatAkhil/node-schedule`, `SONAR_PROJECT_KEY` (the target project in SonarQube Cloud), `SONAR_TOKEN`, `NIGHT_TZ=Asia/Kolkata`, and the model settings.
+The 06:00 and 07:00 limits use `NIGHT_TZ`. A night starts with: `npm run night -- --target ../node-schedule`
+
+## Folder Structure
+```
+nightcrew/
+├── src/
+│   ├── cli.ts
+│   ├── agents/<agent>.ts
+│   ├── state.ts
+│   └── log.ts
+├── test/
+├── runs/
+│   ├── night-shift.log
+│   └── <night>/
+│       ├── state.json
+│       ├── jobs/
+│       │   └── <job-id>.json
+│       ├── morning-report.md
+│       └── morning-report.html
+├── package.json
+├── tsconfig.json
+├── .env.example
+├── README.md
+└── .devcontainer/
+    └── devcontainer.json
+```
+
+## Agent Responsibilities
+
+### Scout
+- Runs test suite 3 times to identify flaky tests
+- Lists outdated npm packages with `npm outdated --json`
+- Reads open SonarQube issues for the target project
+- Saves findings to disk after each step
+- Handles no human interaction during night shift
+
+### Lead
+- Reviews Scout's findings and picks at most 6 jobs (lowest risk first)
+- Writes one job card per job with:
+  - Job ID (used as idempotency key)
+  - Task description
+  - Risk level
+  - Priority
+- Saves job cards to disk after each step
+- Handles no human interaction during night shift
+
+### Fixer
+- For each job, creates a branch `nightcrew/<job-id>` in the target repo
+- Starts from the latest master of my fork, in a clean working tree
+- Runs Tirion headless with specified parameters:
+  ```
+  tirion --prompt @<job card> --cd <target> --format result-json --timeout 1800 --prompt-permission-mode fail-on-ask
+  ```
+- Handles exit code 75 (provider connection lost) by retrying the job up to 3 times after 60 seconds each
+- Saves progress to disk after each step
+- Handles no human interaction during night shift
+
+### Checker
+- Runs tests 3 times on the fix branch
+- Pushes the branch and opens a DRAFT pull request into master on my fork
+- Waits up to 15 minutes for that pull request's quality gate (read from SonarQube Cloud Web API)
+- If the quality gate passes, the Reporter marks the pull request ready with `gh pr ready`
+- If the quality gate fails, the job goes back to the Fixer once
+- A second failure means "gave up": the pull request stays a draft, with a comment that says why
+- Only a gate that is not ready after 15 minutes goes under "waits for you"
+- Runs Tirion review in ask mode (`tirion --mode ask --prompt ...`)
+- If anything fails, sends job back to Fixer once with reason
+- Second failure closes job as "gave up" with notes
+- Saves progress to disk after each step
+- Handles no human interaction during night shift
+
+### Reporter
+- Never opens pull requests (the Checker already opened the draft)
+- Marks passed ones ready with `gh pr ready`
+- Writes Morning Report to `runs/<night>/morning-report.md` and `.html`
+- Report includes:
+  - What was fixed
+  - What waits for approval
+  - What failed and why
+  - Numbers summary
+- Saves progress to disk after each step
+- Handles no human interaction during night shift
+
+## Saved Progress Format
+
+### Night Shift Log (`runs/night-shift.log`)
+Each line contains: `timestamp, agent, action`
+Example:
+```
+2023-10-15T00:00:00Z, Scout, Started test run
+2023-10-15T00:00:05Z, Scout, Found 3 flaky tests
+2023-10-15T00:00:10Z, Lead, Selected 6 jobs
+```
+
+### State File (`runs/<night>/state.json`)
+Always written to a temp file and then renamed, so a kill never leaves half a file.
+Holds the night's current step (scout, lead, jobs, report) and, for each job: id, kind, status, last finished step (branch, tirion, push, draft-pr, tests, gate, ready), attempts, branch, pull request number and URL, and the reason when it failed.
+
+### Job Cards (`runs/<night>/jobs/<job-id>.json`)
+Each job card contains:
+```json
+{
+  "id": "<job-id>",
+  "kind": "<package-update|issue-fix>",
+  "status": "<queued|in-progress|passed|failed|gave-up>",
+  "lastStep": "<branch|tirion|push|draft-pr|tests|gate|ready>",
+  "attempts": 0,
+  "branch": "",
+  "pullRequest": {
+    "number": 0,
+    "url": ""
+  },
+  "reason": ""
+}
+```
+
+### Morning Report (`runs/<night>/morning-report.md`)
+```markdown
+# NightCrew Morning Report - <date>
+
+## Summary
+- Total jobs: <count>
+- Passed: <count>
+- Failed: <count>
+- Gave up: <count>
+
+## Jobs
+
+### Passed
+- Job ID: <job-id>
+  - Description: <desc>
+  - Branch: <branch>
+  - PR: <url>
+
+### Failed
+- Job ID: <job-id>
+  - Description: <desc>
+  - Reason: <reason>
+
+### Gave up
+- Job ID: <job-id>
+  - Description: <desc>
+  - Reason: <reason>
+
+## Statistics
+- Test runs: <count>
+- Packages updated: <count>
+- Issues fixed: <count>
+```
+
+## Restart Resumption
+- Process checks for existing `runs/<night>` directory
+- If exists, loads all job cards and progress status
+- Resumes from last completed step
+- Job ID serves as idempotency key to prevent reprocessing
+- On restart it reads state.json, skips finished jobs with the log line "skip <job-id> (done)", reuses an existing branch or pull request instead of making a new one, and only redoes the step that was running
+
+## Testing Stopping Mid-Job
+- The stop-and-restart test: An automated test with fake agents (no network, no model): start a night with 3 fake jobs, kill the process with SIGKILL during the Fixer step of job 2, start it again, and check that job 1 is not done again, job 2 carries on from its saved step, each job has only one pull request, and the log shows the restart
+
+## Hard Rules Implementation
+- Install only `@future-agi/omega-core`, `@future-agi/omega-sdk` and `@future-agi/omega-memory` from npm
+- Use reference examples from `github.com/future-agi/omega`
+- Save progress after every step to disk
+- Write timestamped lines to `runs/night-shift.log`
+- Never ask for human input during night shift
+- Stop no new jobs after 06:00 and stop by 07:00
+- Use local Ollama (qwen3-coder) model with provider from `.env`
+- Add `.devcontainer` for Codespace compatibility
+- TypeScript on Node 22.18+ with tests
+- Keep SonarQube checks passing
+- README lists all tools used
+- Pull requests only on my fork: Every `gh` command passes `--repo vitatAkhil/node-schedule` (from TARGET_REPO). Never open a pull request, issue or comment on the original project `node-schedule/node-schedule`
+- Package updates: One package per job. A patch or minor update is low risk. A major update of a devDependency (a test or lint tool) is medium risk. A major update of a package in "dependencies" is high risk and comes last. Every change still ends as a pull request that waits for my approval. Nothing is ever merged.
+- Tirion exit code 75 means the provider connection was lost. Run the same command again on the same branch after 60 seconds, up to 3 times. This is not a failure. After 3 tries the job gives up with that reason.
+
+## Omega parts
+- Not read

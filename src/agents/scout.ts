@@ -41,6 +41,7 @@ interface SonarIssue {
 	key: string;
 	type: string;
 	severity: string;
+	rule?: string;
 	file?: string;
 	line?: number;
 	message: string;
@@ -214,6 +215,7 @@ issues?: Array<{
 	severity?: string;
 	message?: string;
 	component?: string;
+	rule?: string;
 	textRange?: { startLine?: number };
 }>;
 total?: number;
@@ -236,15 +238,14 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 	const issues: SonarIssue[] = [];
 	const baseUrl = "https://sonarcloud.io/api";
 	const params = new URLSearchParams({
-		issues: "true",
-		projects: projectKey,
+		componentKeys: projectKey,
 		resolved: "false",
 		p: "1",
 		ps: "500",
 	});
 
 	try {
-		const url = `${baseUrl}/issues/list?${params}`;
+		const url = `${baseUrl}/issues/search?${params}`;
 		const headers: Record<string, string> = {};
 		if (token) {
 			headers["Authorization"] = `Bearer ${token}`;
@@ -256,7 +257,7 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 		if (!response.ok) {
 			await appendLog(
 				"Scout",
-				`SonarQube: API returned ${response.status}, skipping`
+				`SonarQube: API returned ${response.status} for issues/search, skipping`
 			);
 			return [];
 		}
@@ -271,9 +272,12 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 				message: issue.message || "",
 			};
 
-			// Extract file and line if available
+			// Extract file from component — "vitatAkhil_node-schedule:lib/utils/dateUtils.js"
 			if (issue.component) {
-				sonarIssue.file = issue.component;
+				sonarIssue.file = issue.component.split(":", 2)[1];
+			}
+			if (issue.rule) {
+				sonarIssue.rule = issue.rule;
 			}
 			if (issue.textRange?.startLine) {
 				sonarIssue.line = issue.textRange.startLine;
@@ -286,7 +290,7 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 		const totalPages = Math.ceil((data.total || 0) / 500);
 		for (let p = 2; p <= totalPages; p++) {
 			params.set("p", String(p));
-			const paginatedUrl = `${baseUrl}/issues/list?${params}`;
+			const paginatedUrl = `${baseUrl}/issues/search?${params}`;
 			const pageHeaders: Record<string, string> = {};
 			if (token) {
 				pageHeaders["Authorization"] = `Bearer ${token}`;
@@ -307,7 +311,10 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 				};
 
 				if (issue.component) {
-					sonarIssue.file = issue.component;
+					sonarIssue.file = issue.component.split(":", 2)[1];
+				}
+				if (issue.rule) {
+					sonarIssue.rule = issue.rule;
 				}
 				if (issue.textRange?.startLine) {
 					sonarIssue.line = issue.textRange.startLine;

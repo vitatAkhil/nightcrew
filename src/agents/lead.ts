@@ -109,27 +109,17 @@ function fileLineCount(targetDir: string, filePath?: string): number {
 
 /**
  * Score a package update candidate: 0 (lowest risk) to 100 (highest).
+ * Base score from Scout's risk level (low=10, medium=40, high=70),
+ * then add modifiers so a high-risk update always scores higher.
  */
 function scorePackage(candidate: ScoutData["outdatedPackages"][0], targetDir: string): number {
-	let score = 0;
-
-	// Major version bump adds risk
-	const currentMajor = parseInt(candidate.current?.split(".")[0] ?? "0", 10);
-	const latestMajor = parseInt(candidate.latest?.split(".")[0] ?? "0", 10);
-	if (latestMajor > currentMajor) {
-		score += 30;
-	} else {
-		// minor or patch
-		score += 5;
-	}
+	// Base score from Scout's risk assessment
+	const baseScore = candidate.risk === "high" ? 70 : candidate.risk === "medium" ? 40 : 10;
 
 	// No test coverage for the package → higher risk
-	if (testCoverageScore(targetDir, candidate.name) === 0) {
-		score += 20;
-	}
+	const coverageMod = testCoverageScore(targetDir, candidate.name) === 0 ? 10 : 0;
 
-	// Base score for patch/minor is low
-	return Math.min(score, 100);
+	return Math.min(baseScore + coverageMod, 100);
 }
 
 /**

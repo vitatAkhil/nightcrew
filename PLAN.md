@@ -183,4 +183,15 @@ Each job card contains:
 - Tirion exit code 75 means the provider connection was lost. Run the same command again on the same branch after 60 seconds, up to 3 times. This is not a failure. After 3 tries the job gives up with that reason.
 
 ## Omega parts
-- Not read
+- The night is one Omega workflow, built with defineWorkflow (inputStep, toolStep, outputStep) and run by AgentWorkflowRunner. Saved progress: the runner's onEvent gets a "workflow.checkpointed" event after every step. We write it to runs/<night>/checkpoint.json through a temp file and a rename, and resume from it after a kill. Seen in 39-crash-safe-workflow/index.mjs.
+- The jobs step runs again after a kill, so it reads runs/<night>/state.json and skips finished jobs and finished steps.
+- The Fixer runs Tirion as a supervised command-line subagent: CommandSubagentRunner or SubagentSupervisor, with LocalSandbox and FileSubagentSessionStore, so a Tirion run that takes too long is cancelled and secrets stay out. Seen in 52-supervise-cli-subagents/index.mjs.
+- The Checker accepts a job only when executed checks pass (tests 3 times, quality gate): runVerifiedTaskTree. Seen in 50-verified-task-tree-with-reviewer/index.mjs.
+- Each night is started from cron with omega durable-task due-run and omega worker, and a schedule file. Seen in 41-nightly-scheduled-agent.
+- The examples import from "@omega/core". We never install that scope. We import the same names from "@future-agi/omega-core" and "@future-agi/omega-core/testing".
+
+### Export verification
+Verified 2026-01-17 against installed `@future-agi/omega-core@1.5.0`:
+```
+defineWorkflow: function, AgentWorkflowRunner: function, toolStep: function, CommandSubagentRunner: function, runVerifiedTaskTree: function
+```

@@ -157,3 +157,8 @@ The NightCrew consists of 5 Omega agents working in sequence:
 
 ### Saved Progress
 - Not read
+
+## Verification Discipline
+- Never claim something is done unless you ran the command yourself and saw its output
+- Run every command yourself and show its output
+- If npm install was supposed to run, check that node_modules exists before claiming it did

@@ -1,0 +1,24 @@
+{
+  "name": "NightCrew Development",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:22-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {
+      "installZsh": true,
+      "installOhMyZsh": true,
+      "configureZshAsDefaultShell": true
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.vscode-typescript-next",
+        "dbaeumer.vscode-eslint"
+      ]
+    }
+  },
+  "remoteUser": "node",
+  "postCreateCommand": "npm install"
+}
+# After the container opens, install Tirion and the Omega CLI:
+#   npm install -g @future-agi/omega-cli
+#   (install Tirion via npm or binary download)

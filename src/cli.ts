@@ -9,6 +9,7 @@
 import { mkdirSync } from "node:fs";
 import { runNight } from "./night.js";
 import { appendLog } from "./log.js";
+import { writeState, readState } from "./state.js";
 
 function parseArgs(): { target: string } {
 	const args = process.argv.slice(2);
@@ -41,6 +42,13 @@ async function main() {
 	process.env.NIGHT_NAME = nightName;
 
 	mkdirSync(nightDir, { recursive: true });
+
+	// Store target path in state so all agents can read it
+	// Only write if state doesn't already exist (preserve job state on resume)
+	const existing = readState<{ step: string; target: string }>(`${nightDir}/state.json`);
+	if (!existing) {
+		await writeState(`${nightDir}/state.json`, { step: "init", target });
+	}
 
 	await appendLog("NightCrew", `Starting night ${nightName} for ${target}`);
 

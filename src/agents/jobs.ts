@@ -1,7 +1,8 @@
 /**
  * Jobs agent — processes each job (Fixer + Checker steps).
- * Stub: handles 3 fake jobs, writes result JSON to runs/<night>/jobs.json and log lines.
- * After a kill it reads state.json, skips finished jobs and logs "skip <job-id> (done)".
+ * Saves state.json after every step so a kill mid-job restarts at that step.
+ * On resume it logs "<job-id>: resume at <step>".
+ * Counts attempts per job, not per step.
  */
 import { tool } from "@future-agi/omega-core";
 import { writeFile } from "node:fs/promises";
@@ -34,27 +35,49 @@ export function createJobsTool(nightDir: string) {
 			const state = readState<NightState>(`${nightDir}/state.json`);
 			const jobs = state?.jobs ?? {};
 
+			// Mark this step active so resume knows where we are
+			await writeState(`${nightDir}/state.json`, { step: "jobs", jobs });
+
 			for (const [jobId, job] of Object.entries(jobs)) {
 				if (job.status === "passed" || job.status === "failed") {
 					await appendLog("Jobs", `skip ${jobId} (done)`);
 					continue;
 				}
 
-				// Resume from last finished step
+				// Determine starting step: resume from last finished step, or start fresh
 				const lastStepIdx = JOB_STEPS.indexOf(job.lastStep);
-				for (let i = Math.max(0, lastStepIdx + 1); i < JOB_STEPS.length; i++) {
+				let startIdx: number;
+				if (lastStepIdx >= 0) {
+					startIdx = lastStepIdx + 1;
+					// Log resume position
+					const nextStep = JOB_STEPS[startIdx] || JOB_STEPS[JOB_STEPS.length - 1];
+					await appendLog("Jobs", `${jobId}: resume at ${nextStep}`);
+				} else {
+					startIdx = 0;
+				}
+
+				// Count attempts per job, not per step
+				if (startIdx > 0) {
+					job.attempts += 1;
+				}
+
+				for (let i = Math.max(0, startIdx); i < JOB_STEPS.length; i++) {
 					const step = JOB_STEPS[i];
 					await appendLog("Jobs", `${jobId}: step ${step}`);
+
+					// Update last finished step and save state immediately
 					jobs[jobId].lastStep = step;
-					jobs[jobId].attempts += 1;
+					await writeState(`${nightDir}/state.json`, { step: "jobs", jobs });
+
+					// Small pause inside each step so a crash/resume test can intercept mid-step
+					await new Promise((r) => setTimeout(r, 200));
 				}
 				jobs[jobId].status = "passed";
 
-				// Save state after each job so a crash mid-batch is recoverable
+				// Save state after each job
 				await writeState(`${nightDir}/state.json`, { step: "jobs", jobs });
 
 				// Delay between jobs so a crash/resume test can intercept mid-batch
-				// (cookbook 39 pattern: the courier step hangs to allow SIGKILL)
 				await new Promise((r) => setTimeout(r, 1_500));
 			}
 

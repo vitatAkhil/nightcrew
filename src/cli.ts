@@ -23,6 +23,10 @@ function parseArgs(): { target: string } {
 	return { target };
 }
 
+function getRunsDir(): string {
+	return process.env.NIGHTCREW_RUNS_DIR ?? "runs";
+}
+
 function getNightName(): string {
 	// Allow NIGHT_NAME env override (used by tests)
 	if (process.env.NIGHT_NAME) {
@@ -37,7 +41,8 @@ function getNightName(): string {
 async function main() {
 	const { target } = parseArgs();
 	const nightName = getNightName();
-	const nightDir = `runs/${nightName}`;
+	const runsDir = getRunsDir();
+	const nightDir = `${runsDir}/${nightName}`;
 
 	process.env.NIGHT_NAME = nightName;
 

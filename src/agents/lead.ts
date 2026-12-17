@@ -1,32 +1,465 @@
 /**
  * Lead agent — picks at most 6 jobs from Scout findings.
- * Stub: writes result JSON to runs/<night>/lead.json and one log line.
- * Seeds 3 fake jobs into state.json for the jobs step to process.
+ *
+ * Reads runs/<night>/scout.json and:
+ * 1. Turns findings into job candidates: one flaky test, one package update
+ *    or one SonarQube issue per job.
+ * 2. Gives each a risk score from code, not from the model: files touched,
+ *    whether tests cover those files, and how big the change is.
+ * 3. Picks at most 6 jobs, lowest risk first, with at least one of each kind
+ *    when there is one.
+ * 4. Writes one job card per job to runs/<night>/jobs/<job-id>.json.
+ * 5. Skips any job whose id was already finished in an earlier night.
+ *
+ * The model only writes the short reason for each pick;
+ * the same input always gives the same jobs.
  */
 import { tool } from "@future-agi/omega-core";
-import { writeFile } from "node:fs/promises";
 import { appendLog } from "../log.js";
-import { writeState } from "../state.js";
+import { readState, writeState } from "../state.js";
+import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+
+/* ------------------------------------------------------------------ */
+/* Types                                                               */
+/* ------------------------------------------------------------------ */
+
+interface ScoutData {
+	flakyTests: Array<{ name: string; runResults: boolean[] }>;
+	outdatedPackages: Array<{
+		name: string;
+		current: string;
+		wanted: string;
+		latest: string;
+		location: string;
+		risk: "low" | "medium" | "high";
+	}>;
+	sonarQubeIssues: Array<{
+		key: string;
+		type: string;
+		severity: string;
+		file?: string;
+		line?: number;
+		message: string;
+	}>;
+}
+
+interface JobCandidate {
+	id: string;
+	kind: "flaky-test" | "package-update" | "issue-fix";
+	title: string;
+	riskScore: number;   // 0-100, lower = less risky
+	reason: string;
+}
+
+interface JobCard {
+	id: string;
+	kind: string;
+	title: string;
+	files: string[];
+	done: string;        // what "done" means
+	checks: string[];   // which checks must pass
+	instructions: string; // exact instructions the Fixer will give Tirion
+	riskScore: number;
+	reason: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Risk scoring — deterministic, no model                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Count how many test files reference a given file path.
+ */
+function testCoverageScore(targetDir: string, filePattern: string): number {
+	try {
+		const testDir = `${targetDir}/test`;
+		if (!existsSync(testDir)) return 0;
+		const testFiles = readdirSync(testDir).filter(
+			(f) => f.endsWith(".ts") || f.endsWith(".js")
+		);
+		let covered = 0;
+		for (const tf of testFiles) {
+			try {
+				const content = readFileSync(`${testDir}/${tf}`, "utf8");
+				if (content.includes(filePattern)) {
+					covered++;
+				}
+			} catch {
+				// skip unreadable test files
+			}
+		}
+		return Math.min(covered, 3); // cap at 3
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * Estimate the number of lines in the target file(s).
+ */
+function fileLineCount(targetDir: string, filePath?: string): number {
+	if (!filePath) return 50; // default estimate
+	try {
+		const content = readFileSync(`${targetDir}/${filePath}`, "utf8");
+		return content.split("\n").length;
+	} catch {
+		return 50;
+	}
+}
+
+/**
+ * Score a package update candidate: 0 (lowest risk) to 100 (highest).
+ */
+function scorePackage(candidate: ScoutData["outdatedPackages"][0], targetDir: string): number {
+	let score = 0;
+
+	// Major version bump adds risk
+	const currentMajor = parseInt(candidate.current?.split(".")[0] ?? "0", 10);
+	const latestMajor = parseInt(candidate.latest?.split(".")[0] ?? "0", 10);
+	if (latestMajor > currentMajor) {
+		score += 30;
+	} else {
+		// minor or patch
+		score += 5;
+	}
+
+	// No test coverage for the package → higher risk
+	if (testCoverageScore(targetDir, candidate.name) === 0) {
+		score += 20;
+	}
+
+	// Base score for patch/minor is low
+	return Math.min(score, 100);
+}
+
+/**
+ * Score a SonarQube issue candidate.
+ */
+function scoreSonarIssue(candidate: ScoutData["sonarQubeIssues"][0], targetDir: string): number {
+	let score = 0;
+
+	// Severity-based scoring
+	switch (candidate.severity) {
+		case "BLOCKER": score += 40; break;
+		case "CRITICAL": score += 35; break;
+		case "MAJOR": score += 25; break;
+		case "MINOR": score += 15; break;
+		case "INFO": score += 10; break;
+		default: score += 20;
+	}
+
+	// Issue type scoring
+	switch (candidate.type) {
+		case "BUG": score += 15; break;
+		case "VULNERABILITY": score += 30; break;
+		case "CODE_SMELL": score += 10; break;
+		default: score += 15;
+	}
+
+	// Test coverage reduces risk
+	const coverage = candidate.file ? testCoverageScore(targetDir, candidate.file) : 0;
+	score -= coverage * 5;
+
+	// Larger files are riskier to change
+	if (candidate.file) {
+		const lines = fileLineCount(targetDir, candidate.file);
+		if (lines > 500) score += 10;
+		else if (lines > 200) score += 5;
+	}
+
+	return Math.max(0, Math.min(score, 100));
+}
+
+/**
+ * Score a flaky test candidate.
+ */
+function scoreFlakyTest(candidate: ScoutData["flakyTests"][0], targetDir: string): number {
+	let score = 0;
+
+	// Flaky tests are generally low risk to investigate
+	score += 10;
+
+	// If the test name points to a specific file, check its size
+	if (candidate.name && candidate.name !== "test-suite") {
+		const coverage = testCoverageScore(targetDir, candidate.name);
+		score -= coverage * 3;
+	}
+
+	return Math.max(0, Math.min(score, 100));
+}
+
+/* ------------------------------------------------------------------ */
+/* Job ID helpers — idempotent                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Generate a deterministic job id from the finding.
+ */
+function jobIdForPackage(pkg: string): string {
+	return `pkg-${pkg.replace(/[^a-zA-Z0-9]/g, "-")}`;
+}
+
+function jobIdForSonarIssue(key: string): string {
+	return `sonar-${key}`;
+}
+
+function jobIdForFlakyTest(name: string): string {
+	return `flaky-${name.replace(/[^a-zA-Z0-9]/g, "-")}`;
+}
+
+/**
+ * Load finished job ids from all previous nights.
+ */
+function loadFinishedJobIds(runsBase: string): Set<string> {
+	const finished = new Set<string>();
+	try {
+		const runsDir = process.env.NIGHTCREW_RUNS_DIR ?? "runs";
+		if (!existsSync(runsDir)) return finished;
+		for (const entry of readdirSync(runsDir)) {
+			const nightPath = `${runsDir}/${entry}`;
+			const jobsDir = `${nightPath}/jobs`;
+			if (existsSync(jobsDir)) {
+				for (const card of readdirSync(jobsDir)) {
+					try {
+						const data = JSON.parse(readFileSync(`${jobsDir}/${card}`, "utf8"));
+						if (data.status === "passed") {
+							finished.add(data.id);
+						}
+					} catch {
+						// skip malformed cards
+					}
+				}
+			}
+		}
+	} catch {
+		// skip if runs dir is unreadable
+	}
+	return finished;
+}
+
+/* ------------------------------------------------------------------ */
+/* Job card generation                                                 */
+/* ------------------------------------------------------------------ */
+
+function buildPackageCard(candidate: ScoutData["outdatedPackages"][0], reason: string): JobCard {
+	return {
+		id: jobIdForPackage(candidate.name),
+		kind: "package-update",
+		title: `Update ${candidate.name} from ${candidate.current} to ${candidate.latest}`,
+		files: [candidate.location ? `${candidate.location}/package.json` : "package.json"],
+		done: `${candidate.name} is updated to ${candidate.latest} and all tests pass`,
+		checks: ["npm test", "npm run build"],
+		instructions: `Update ${candidate.name} from ${candidate.current} to ${candidate.latest} in package.json. Run npm install to update the lock file. Run all tests and ensure they pass.`,
+		riskScore: scorePackage(candidate, "."),
+		reason,
+	};
+}
+
+function buildSonarCard(candidate: ScoutData["sonarQubeIssues"][0], reason: string): JobCard {
+	return {
+		id: jobIdForSonarIssue(candidate.key),
+		kind: "issue-fix",
+		title: `Fix SonarQube ${candidate.type} (${candidate.severity}): ${candidate.message}`,
+		files: candidate.file ? [candidate.file] : [],
+		done: `SonarQube issue ${candidate.key} is resolved`,
+		checks: ["npm test", "npm run build"],
+		instructions: `Fix the SonarQube ${candidate.type} issue "${candidate.message}"${candidate.file ? ` in ${candidate.file}` : ""}. Make the minimal change needed. Run all tests to ensure no regressions.`,
+		riskScore: scoreSonarIssue(candidate, "."),
+		reason,
+	};
+}
+
+function buildFlakyCard(candidate: ScoutData["flakyTests"][0], reason: string): JobCard {
+	return {
+		id: jobIdForFlakyTest(candidate.name),
+		kind: "flaky-test",
+		title: `Fix flaky test: ${candidate.name}`,
+		files: [],
+		done: `Test ${candidate.name} passes consistently across 3 runs`,
+		checks: ["npm test"],
+		instructions: `Investigate and fix the flaky test "${candidate.name}" which had mixed results: [${candidate.runResults.join(",")}]. Run the test suite 3 times to confirm the fix.`,
+		riskScore: scoreFlakyTest(candidate, "."),
+		reason,
+	};
+}
+
+/* ------------------------------------------------------------------ */
+/* Lead tool                                                           */
+/* ------------------------------------------------------------------ */
 
 export function createLeadTool(nightDir: string) {
 	return tool({
 		name: "lead",
-		description: "Run the Lead: pick at most 6 jobs from Scout findings, lowest risk first.",
+		description:
+			"Run the Lead: read scout findings, score candidates by risk, pick at most 6 jobs.",
 		inputSchema: {},
 		execute: async () => {
-			const jobs = {
-				"job-1": { id: "job-1", kind: "package-update", status: "queued", lastStep: "", attempts: 0 },
-				"job-2": { id: "job-2", kind: "package-update", status: "queued", lastStep: "", attempts: 0 },
-				"job-3": { id: "job-3", kind: "issue-fix", status: "queued", lastStep: "", attempts: 0 }
-			};
-			await writeFile(
-				`${nightDir}/lead.json`,
-				JSON.stringify({ jobs: Object.values(jobs), criteria: "lowest-risk-first" })
+			await appendLog("Lead", "Reading scout findings");
+
+			// Read scout.json
+			let scoutData: ScoutData;
+			try {
+				scoutData = JSON.parse(
+					readFileSync(`${nightDir}/scout.json`, "utf8")
+				) as ScoutData;
+			} catch (err) {
+				await appendLog(
+					"Lead",
+					`No scout.json found (${err instanceof Error ? err.message : "unknown"}), creating empty job list`
+				);
+				await writeState(`${nightDir}/state.json`, {
+					step: "lead",
+					jobs: {},
+				});
+				return { status: "ok", jobCount: 0 };
+			}
+
+			// Load finished job ids to skip already-done jobs
+			const runsBase = nightDir.substring(0, nightDir.lastIndexOf("/"));
+			const finishedIds = loadFinishedJobIds(runsBase);
+
+			// Build candidates from findings
+			const candidates: JobCandidate[] = [];
+
+			// Flaky tests
+			for (const ft of scoutData.flakyTests ?? []) {
+				const id = jobIdForFlakyTest(ft.name);
+				if (finishedIds.has(id)) continue;
+				candidates.push({
+					id,
+					kind: "flaky-test",
+					title: `Fix flaky test: ${ft.name}`,
+					riskScore: scoreFlakyTest(ft, "."),
+					reason: "flaky test detected by scout",
+				});
+			}
+
+			// Package updates
+			for (const pkg of scoutData.outdatedPackages ?? []) {
+				const id = jobIdForPackage(pkg.name);
+				if (finishedIds.has(id)) continue;
+				candidates.push({
+					id,
+					kind: "package-update",
+					title: `Update ${pkg.name} ${pkg.current} → ${pkg.latest}`,
+					riskScore: scorePackage(pkg, "."),
+					reason: `outdated package ${pkg.name}`,
+				});
+			}
+
+			// SonarQube issues
+			for (const issue of scoutData.sonarQubeIssues ?? []) {
+				const id = jobIdForSonarIssue(issue.key);
+				if (finishedIds.has(id)) continue;
+				candidates.push({
+					id,
+					kind: "issue-fix",
+					title: `Fix ${issue.type} (${issue.severity}): ${issue.message}`,
+					riskScore: scoreSonarIssue(issue, "."),
+					reason: `SonarQube issue ${issue.key}`,
+				});
+			}
+
+			// Sort by risk score (lowest first)
+			candidates.sort((a, b) => a.riskScore - b.riskScore);
+
+			// Select at most 6, ensuring at least one of each kind present
+			const kinds = new Set<string>(candidates.map((c) => c.kind));
+			const selected: JobCandidate[] = [];
+
+			if (candidates.length === 0) {
+				await appendLog("Lead", "No candidates found");
+				await writeState(`${nightDir}/state.json`, {
+					step: "lead",
+					jobs: {},
+				});
+				return { status: "ok", jobCount: 0 };
+			}
+
+			// First pass: pick at least one of each kind if available
+			for (const kind of ["flaky-test", "package-update", "issue-fix"]) {
+				if (kinds.has(kind)) {
+					const first = candidates.find((c) => c.kind === kind);
+					if (first && !selected.find((s) => s.id === first.id)) {
+						selected.push(first);
+					}
+				}
+			}
+
+			// Second pass: fill remaining slots with lowest risk
+			for (const cand of candidates) {
+				if (selected.length >= 6) break;
+				if (!selected.find((s) => s.id === cand.id)) {
+					selected.push(cand);
+				}
+			}
+
+			// Write job cards
+			const jobsDir = `${nightDir}/jobs`;
+			mkdirSync(jobsDir, { recursive: true });
+
+			const stateJobs: Record<string, object> = {};
+
+			// Build the actual candidate data for card generation
+			for (const sel of selected) {
+				let card: JobCard;
+
+				if (sel.kind === "package-update") {
+					const pkg = (scoutData.outdatedPackages ?? []).find(
+						(p) => jobIdForPackage(p.name) === sel.id
+					);
+					if (!pkg) continue;
+					card = buildPackageCard(pkg, sel.reason);
+				} else if (sel.kind === "issue-fix") {
+					const issue = (scoutData.sonarQubeIssues ?? []).find(
+						(i) => jobIdForSonarIssue(i.key) === sel.id
+					);
+					if (!issue) continue;
+					card = buildSonarCard(issue, sel.reason);
+				} else {
+					const ft = (scoutData.flakyTests ?? []).find(
+						(t) => jobIdForFlakyTest(t.name) === sel.id
+					);
+					if (!ft) continue;
+					card = buildFlakyCard(ft, sel.reason);
+				}
+
+				// Write job card
+				writeFileSync(
+					`${jobsDir}/${card.id}.json`,
+					JSON.stringify(card, null, 2)
+				);
+
+				// Add to state
+				stateJobs[card.id] = {
+					id: card.id,
+					kind: card.kind,
+					status: "queued",
+					lastStep: "",
+					attempts: 0,
+				};
+
+				await appendLog(
+					"Lead",
+					`Job ${card.id}: ${card.title} (risk: ${card.riskScore})`
+				);
+			}
+
+			// Save state
+			await writeState(`${nightDir}/state.json`, {
+				step: "lead",
+				jobs: stateJobs,
+			});
+
+			await appendLog(
+				"Lead",
+				`Selected ${selected.length} jobs for the night`
 			);
-			// Seed state so jobs step knows what to process
-			await writeState(`${nightDir}/state.json`, { step: "lead", jobs });
-			await appendLog("Lead", `Selected ${Object.keys(jobs).length} jobs for the night`);
-			return { status: "ok", jobCount: Object.keys(jobs).length };
-		}
+
+			return {
+				status: "ok",
+				jobCount: selected.length,
+			};
+		},
 	});
 }

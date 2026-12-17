@@ -219,13 +219,14 @@ total?: number;
 /**
  * Fetch open SonarQube issues via the SonarQube Cloud Web API.
  * Reads SONAR_TOKEN and SONAR_PROJECT_KEY from environment.
+ * When SONAR_TOKEN is empty (public fork), calls without Authorization header.
  */
 export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 	const token = process.env.SONAR_TOKEN;
 	const projectKey = process.env.SONAR_PROJECT_KEY;
 
-	if (!token || !projectKey) {
-		await appendLog("Scout", "SonarQube: missing token or project key, skipping");
+	if (!projectKey) {
+		await appendLog("Scout", "SonarQube: missing project key, skipping");
 		return [];
 	}
 
@@ -241,10 +242,12 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 
 	try {
 		const url = `${baseUrl}/issues/list?${params}`;
+		const headers: Record<string, string> = {};
+		if (token) {
+			headers["Authorization"] = `Bearer ${token}`;
+		}
 		const response = await fetch(url, {
-			headers: {
-				Authorization: `Bearer ${token}`,
-			},
+			headers,
 		});
 
 		if (!response.ok) {
@@ -281,10 +284,12 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 		for (let p = 2; p <= totalPages; p++) {
 			params.set("p", String(p));
 			const paginatedUrl = `${baseUrl}/issues/list?${params}`;
+			const pageHeaders: Record<string, string> = {};
+			if (token) {
+				pageHeaders["Authorization"] = `Bearer ${token}`;
+			}
 			const pageResponse = await fetch(paginatedUrl, {
-				headers: {
-					Authorization: `Bearer ${token}`,
-				},
+				headers: pageHeaders,
 			});
 
 			if (!pageResponse.ok) break;

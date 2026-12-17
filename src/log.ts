@@ -15,14 +15,14 @@ function getRunsDirSync(): string {
 }
 
 /** Format Date as ISO 8601 with the NIGHT_TZ offset, e.g. 2026-12-18T02:27:32+05:30. */
-function toIsoWithTz(d: Date): string {
+export function toIsoWithTz(d: Date): string {
 	const tz = process.env.NIGHT_TZ ?? "Asia/Kolkata";
 	// Get the offset in minutes for the target timezone
 	const tzStr = d.toLocaleString("en-US", { timeZone: tz });
 	const tzDate = new Date(tzStr);
 	const utcOffset = -(d.getTimezoneOffset() * 60000 - (tzDate.getTime() - d.getTime()));
 	const offsetHours = Math.trunc(utcOffset / 3600000);
-	const offsetMins = Math.abs(Math.trunc((utcOffset % 3600000) / 60000));
+	const offsetMins = Math.abs(Math.round(utcOffset / 60000) % 60);
 	const sign = offsetHours >= 0 ? "+" : "-";
 	const hh = String(Math.abs(offsetHours)).padStart(2, "0");
 	const mm = String(offsetMins).padStart(2, "0");

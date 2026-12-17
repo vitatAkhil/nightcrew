@@ -147,8 +147,11 @@ export async function getOutdatedPackages(target: string): Promise<OutdatedPacka
 	]);
 
 	if (outdatedResult.code !== 0) {
-		// No outdated packages or error
-		return [];
+		// npm outdated exits 1 when packages ARE outdated — parse stdout anyway
+		const trimmed = outdatedResult.stdout.trim();
+		if (!trimmed || trimmed === "{}") {
+			return [];
+		}
 	}
 
 	const packages: OutdatedPackage[] = [];
@@ -226,7 +229,7 @@ export async function getSonarQubeIssues(): Promise<SonarIssue[]> {
 	const projectKey = process.env.SONAR_PROJECT_KEY;
 
 	if (!projectKey) {
-		await appendLog("Scout", "SonarQube: missing project key, skipping");
+		await appendLog("Scout", "SonarQube skipped: SONAR_PROJECT_KEY is not set");
 		return [];
 	}
 

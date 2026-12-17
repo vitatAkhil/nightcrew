@@ -213,7 +213,7 @@ function jobIdForFlakyTest(name: string): string {
 function loadFinishedJobIds(runsBase: string): Set<string> {
 	const finished = new Set<string>();
 	try {
-		const runsDir = process.env.NIGHTCREW_RUNS_DIR ?? "runs";
+		const runsDir = runsBase;
 		if (!existsSync(runsDir)) return finished;
 		for (const entry of readdirSync(runsDir)) {
 			const nightPath = `${runsDir}/${entry}`;

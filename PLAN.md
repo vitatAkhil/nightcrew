@@ -55,13 +55,17 @@ nightcrew/
 ### Fixer
 - For each job, creates a branch `nightcrew/<job-id>` in the target repo
 - Starts from the latest master of my fork, in a clean working tree
-- Runs Tirion headless with specified parameters:
-  ```
-  tirion --prompt @<job card> --cd <target> --format result-json --timeout 1800 --prompt-permission-mode fail-on-ask
-  ```
-- Handles exit code 75 (provider connection lost) by retrying the job up to 3 times after 60 seconds each
-- Saves progress to disk after each step
-- Handles no human interaction during night shift
+- Steps per job (in order, saving state after each):
+  1. **branch**: check target clean, `git checkout master`, `git pull --ff-only origin master`, `git checkout -B nightcrew/<job-id>`. NightCrew's own code runs these git commands.
+  2. **fix**: if `node_modules` missing, NightCrew runs `npm install`. For a package job, NightCrew runs `npm install <package>@<version>`. Write a prompt to `runs/<night>/jobs/<job-id>.prompt.txt` with the card's instructions, files, what "done" means, and rules: change only what this job needs; run `npm test`; do not commit, push or install packages; answer JOB DONE when finished. Run Tirion: `tirion --prompt @<prompt> --cd <target> --build-provider-profile <MODEL_PROVIDER> --build-base-model <MODEL_NAME> --format result-json --result-file runs/<night>/jobs/<job-id>.tirion.<round>.json --timeout 1800`. Pass args as a list (never through a shell). The program name comes from `TIRION_BIN` (default "tirion"). If `final_text` has no JOB DONE, resume the session with `tirion --resume <session_id>`. At most 4 rounds and 30 minutes total. Exit 75: wait 60s and retry (configurable via `NIGHTCREW_RETRY_WAIT_MS`), up to 3 times. Exit 143: "gave up: timeout". Any other non-zero: "gave up: Tirion exit <code>". Then NightCrew commits: `git add -A` and `git commit -m "nightcrew(<job-id>): <title>"`. If nothing changed: "gave up: no change". Tirion uses default permission mode `allow-and-record` (never asks a person, stays in sandbox, records what was blocked).
+  3. **test**: NightCrew runs `npm test` 3 times. If any run fails, send the job back to Tirion once on the same session with the last 60 lines of the failing output, then commit and test 3 times again. A second failure: "gave up: tests fail".
+  4. **push**: placeholder, logs "push: prompt 6".
+  5. **gate**: placeholder, logs "gate: prompt 6".
+- When a job gives up, commit whatever changed with "nightcrew(<job-id>): gave up: <reason>".
+- After every job, `git checkout master` so the next job starts clean.
+- Saves `runs/<night>/jobs/<job-id>.job.json`: status, steps done, every Tirion round with exit code and tool calls, commit hash, 3 test results, and give-up reason.
+- Logs one line per step in `night-shift.log`.
+- Add `--only <job-id>` to the night command to run one job only.
 
 ### Checker
 - Runs tests 3 times on the fix branch

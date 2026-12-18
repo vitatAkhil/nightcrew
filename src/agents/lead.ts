@@ -58,6 +58,8 @@ interface JobCard {
 	files: string[];
 	done: string;        // what "done" means
 	checks: string[];   // which checks must pass
+	package?: string;    // package name for package-update jobs
+	version?: string;    // target version for package-update jobs
 	instructions: string; // exact instructions the Fixer will give Tirion
 	riskScore: number;
 	reason: string;
@@ -236,10 +238,12 @@ function buildPackageCard(candidate: ScoutData["outdatedPackages"][0], reason: s
 		id: jobIdForPackage(candidate.name),
 		kind: "package-update",
 		title: `Update ${candidate.name} from ${candidate.current} to ${candidate.latest}`,
-		files: [candidate.location ? `${candidate.location}/package.json` : "package.json"],
+		files: ["package.json", "package-lock.json"],
 		done: `${candidate.name} is updated to ${candidate.latest} and all tests pass`,
 		checks: ["npm test", "npm run build"],
-		instructions: `Update ${candidate.name} from ${candidate.current} to ${candidate.latest} in package.json. Run npm install to update the lock file. Run all tests and ensure they pass.`,
+		package: candidate.name,
+		version: candidate.latest,
+		instructions: `NightCrew has already installed ${candidate.name}@${candidate.latest}. Fix the code and tests that break because of the new version. Do not run npm install.`,
 		riskScore: scorePackage(candidate, "."),
 		reason,
 	};
@@ -286,6 +290,9 @@ export function createLeadTool(nightDir: string) {
 		execute: async () => {
 			await appendLog("Lead", "Reading scout findings");
 
+			// Load existing state to preserve on save
+			const existingState: any = readState(`${nightDir}/state.json`) || {};
+
 			// Read scout.json
 			let scoutData: ScoutData;
 			try {
@@ -298,6 +305,7 @@ export function createLeadTool(nightDir: string) {
 					`No scout.json found (${err instanceof Error ? err.message : "unknown"}), creating empty job list`
 				);
 				await writeState(`${nightDir}/state.json`, {
+					...existingState,
 					step: "lead",
 					jobs: {},
 				});
@@ -359,9 +367,11 @@ export function createLeadTool(nightDir: string) {
 
 			if (candidates.length === 0) {
 				await appendLog("Lead", "No candidates found");
+				const existingJobs = existingState?.jobs ?? {};
 				await writeState(`${nightDir}/state.json`, {
+					...existingState,
 					step: "lead",
-					jobs: {},
+					jobs: existingJobs,
 				});
 				return { status: "ok", jobCount: 0 };
 			}
@@ -384,11 +394,14 @@ export function createLeadTool(nightDir: string) {
 				}
 			}
 
+			const existingJobs = existingState?.jobs ?? {};
+
 			// Write job cards
 			const jobsDir = `${nightDir}/jobs`;
 			mkdirSync(jobsDir, { recursive: true });
 
-			const stateJobs: Record<string, object> = {};
+			// Start with existing jobs so pre-seeded jobs are preserved
+			const stateJobs: Record<string, object> = { ...existingJobs };
 
 			// Build the actual candidate data for card generation
 			for (const sel of selected) {
@@ -435,8 +448,9 @@ export function createLeadTool(nightDir: string) {
 				);
 			}
 
-			// Save state
+			// Save state — preserve existing fields (target, scout, etc)
 			await writeState(`${nightDir}/state.json`, {
+				...existingState,
 				step: "lead",
 				jobs: stateJobs,
 			});

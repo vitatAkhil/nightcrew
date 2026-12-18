@@ -58,7 +58,7 @@ function runCommand(
 	timeoutMs = 15_000
 ): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string }> {
 	return new Promise((resolve) => {
-		const child = spawn(command, args, { cwd, shell: true });
+		const child = spawn(command, args, { cwd });
 		let stdout = "";
 		let stderr = "";
 		let resolved = false;
@@ -353,6 +353,16 @@ export function createScoutTool(nightDir: string) {
 				sonarQubeIssues: state?.scout?.sonarQubeIssues ?? [],
 			};
 
+			// Helper: write state preserving all existing fields (jobs, etc)
+			const writeScoutState = async () => {
+				await writeState(`${nightDir}/state.json`, {
+					...(state ?? {}),
+					step: "scout",
+					target,
+					scout,
+				});
+			};
+
 			// Part 1: Run tests 3 times (skip if already done)
 			if (!scout.testsDone) {
 				try {
@@ -370,11 +380,7 @@ export function createScoutTool(nightDir: string) {
 					);
 				}
 				scout.testsDone = true;
-				await writeState(`${nightDir}/state.json`, {
-					step: "scout",
-					target,
-					scout,
-				});
+				await writeScoutState();
 			}
 
 			// Part 2: npm outdated (skip if already done)
@@ -393,11 +399,7 @@ export function createScoutTool(nightDir: string) {
 					);
 				}
 				scout.outdatedDone = true;
-				await writeState(`${nightDir}/state.json`, {
-					step: "scout",
-					target,
-					scout,
-				});
+				await writeScoutState();
 			}
 
 			// Part 3: SonarQube issues (skip if already done)
@@ -406,11 +408,7 @@ export function createScoutTool(nightDir: string) {
 				scout.sonarQubeIssues = await getSonarQubeIssues();
 				scout.sonarDone = true;
 				// Save progress after part 3
-				await writeState(`${nightDir}/state.json`, {
-					step: "scout",
-					target,
-					scout,
-				});
+				await writeScoutState();
 				await appendLog(
 					"Scout",
 					`Found ${scout.sonarQubeIssues.length} open SonarQube issue(s)`

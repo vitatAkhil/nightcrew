@@ -5,8 +5,14 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { writeFile, rm, mkdir } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Isolate these tests from the real runs/night-shift.log
+const __scoutRunsDir = join(tmpdir(), `nightcrew-scout-test-run-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+mkdirSync(__scoutRunsDir, { recursive: true });
+process.env.NIGHTCREW_RUNS_DIR = __scoutRunsDir;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */

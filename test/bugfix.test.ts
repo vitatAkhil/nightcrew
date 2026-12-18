@@ -12,6 +12,11 @@ import { mkdirSync, writeFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// Isolate these tests from the real runs/night-shift.log
+const __bugfixRunsDir = join(tmpdir(), `nightcrew-bugfix-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+mkdirSync(__bugfixRunsDir, { recursive: true });
+process.env.NIGHTCREW_RUNS_DIR = __bugfixRunsDir;
+
 /* ------------------------------------------------------------------ */
 /* Bug 1: getOutdatedPackages parses stdout when exit code != 0       */
 /* ------------------------------------------------------------------ */

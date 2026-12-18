@@ -19,6 +19,11 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
 
+// Isolate these tests from the real runs/night-shift.log
+const __leadRunsDir = join(tmpdir(), `nightcrew-lead-test-run-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+mkdirSync(__leadRunsDir, { recursive: true });
+process.env.NIGHTCREW_RUNS_DIR = __leadRunsDir;
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------

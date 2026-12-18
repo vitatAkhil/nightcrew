@@ -49,9 +49,9 @@ exit 0
 		writeFileSync(npmPath, fakeNpm);
 		chmodSync(npmPath, 0o755);
 
-		// Make sure our fake npm is found first
-		const origPath = process.env.PATH;
-		process.env.PATH = dir + ":" + origPath;
+		// Make sure our fake npm is found via NPM_BIN
+		const origNpmBin = process.env.NPM_BIN;
+		process.env.NPM_BIN = npmPath;
 
 		try {
 			const { getOutdatedPackages } = await import("../dist/agents/scout.js");
@@ -63,7 +63,7 @@ exit 0
 			);
 			assert.equal(pkgs[0].name, "ansi-regex");
 		} finally {
-			process.env.PATH = origPath;
+			process.env.NPM_BIN = origNpmBin;
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}

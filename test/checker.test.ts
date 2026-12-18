@@ -160,9 +160,17 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 	const fakeGhMjs = writeFakeGh(base, jobId);
 	const fakeGhSh = makeShellWrapper(base, fakeGhMjs, "fake-gh.sh");
 
+	// Fake npm: exits 0 for any command so stepTest / stepFix pass instantly
+	const fakeNpmMjs = join(base, `fake-npm-${jobId}.mjs`);
+	writeFileSync(fakeNpmMjs, `
+		process.exit(0);
+	`);
+	const fakeNpmSh = makeShellWrapper(base, fakeNpmMjs, "fake-npm.sh");
+
 	const saved: Record<string, string | undefined> = {
 		TIRION_BIN: process.env.TIRION_BIN,
 		GH_BIN: process.env.GH_BIN,
+		NPM_BIN: process.env.NPM_BIN,
 		SONAR_GATE_RESPONSE: process.env.SONAR_GATE_RESPONSE,
 		SONAR_ISSUES_RESPONSE: process.env.SONAR_ISSUES_RESPONSE,
 		AUTO_MERGE: process.env.AUTO_MERGE,
@@ -170,6 +178,7 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 	};
 	process.env.TIRION_BIN = fakeTirionSh;
 	process.env.GH_BIN = fakeGhSh;
+	process.env.NPM_BIN = fakeNpmSh;
 	process.env.SONAR_GATE_RESPONSE = gateResponse;
 	process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
 

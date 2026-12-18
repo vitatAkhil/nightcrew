@@ -191,8 +191,8 @@ export async function getOutdatedPackages(target: string): Promise<OutdatedPacka
 			const location = info.location || target;
 
 			// Determine risk by comparing major versions
-			const currentMajor = parseInt(current.split(".")[0], 10) || 0;
-			const latestMajor = parseInt(latest.split(".")[0], 10) || 0;
+			const currentMajor = Number.parseInt(current.split(".")[0], 10) || 0;
+			const latestMajor = Number.parseInt(latest.split(".")[0], 10) || 0;
 			const isMajorUpdate = currentMajor !== latestMajor;
 
 			let risk: "low" | "medium" | "high" = "low";

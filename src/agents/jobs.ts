@@ -111,7 +111,7 @@ function getModelName(): string {
 
 /** Get the retry wait in ms from env (default 60000 = 60s). */
 function getRetryWaitMs(): number {
-    return parseInt(process.env.NIGHTTRACE_RETRY_WAIT_MS ?? "60000", 10);
+    return Number.parseInt(process.env.NIGHTTRACE_RETRY_WAIT_MS ?? "60000", 10);
 }
 
 /** Get the auto merge policy from env (default "low-risk"). */
@@ -527,14 +527,14 @@ async function stepGuard(
         const jobCountResult = await runCommand(
             target, "sh", ["-c", "grep -r -c 'test(\\|t\\.test(' test/ 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}'"], TIMEOUT_GIT
         );
-        const jobCount = parseInt(jobCountResult.stdout.trim(), 10) || 0;
+        const jobCount = Number.parseInt(jobCountResult.stdout.trim(), 10) || 0;
 
         await runCommand(target, "git", ["stash", "--include-untracked"], TIMEOUT_GIT);
         await runCommand(target, "git", ["checkout", "master"], TIMEOUT_GIT);
         const masterCountResult = await runCommand(
             target, "sh", ["-c", "grep -r -c 'test(\\|t\\.test(' test/ 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}'"], TIMEOUT_GIT
         );
-        const masterCount = parseInt(masterCountResult.stdout.trim(), 10) || 0;
+        const masterCount = Number.parseInt(masterCountResult.stdout.trim(), 10) || 0;
         await runCommand(target, "git", ["checkout", "-"], TIMEOUT_GIT);
         await runCommand(target, "git", ["stash", "pop"], TIMEOUT_GIT);
 

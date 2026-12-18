@@ -243,7 +243,7 @@ function buildPackageCard(candidate: ScoutData["outdatedPackages"][0], reason: s
 		checks: ["npm test", "npm run build"],
 		package: candidate.name,
 		version: candidate.latest,
-		instructions: `NightCrew has already installed ${candidate.name}@${candidate.latest}. Fix the code and tests that break because of the new version. Do not run npm install.`,
+		instructions: `NightTrace has already installed ${candidate.name}@${candidate.latest}. Fix the code and tests that break because of the new version. Do not run npm install.`,
 		riskScore: scorePackage(candidate, "."),
 		reason,
 	};
@@ -437,6 +437,9 @@ export function createLeadTool(nightDir: string) {
 				stateJobs[card.id] = {
 					id: card.id,
 					kind: card.kind,
+					title: card.title,
+					riskScore: card.riskScore,
+					files: card.files,
 					status: "queued",
 					lastStep: "",
 					attempts: 0,

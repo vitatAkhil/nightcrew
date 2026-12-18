@@ -12,7 +12,7 @@ import { join } from "node:path";
 // Isolate these tests from the real runs/night-shift.log
 const __scoutRunsDir = join(tmpdir(), `nightcrew-scout-test-run-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 mkdirSync(__scoutRunsDir, { recursive: true });
-process.env.NIGHTCREW_RUNS_DIR = __scoutRunsDir;
+process.env.NIGHTTRACE_RUNS_DIR = __scoutRunsDir;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */

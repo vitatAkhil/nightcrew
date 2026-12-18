@@ -34,7 +34,7 @@ import { appendLog } from "./log.js";
  */
 export function createNightWorkflow() {
 	return defineWorkflow({
-		id: "nightcrew-night",
+		id: "nighttrace-night",
 		name: "Night Shift",
 		steps: [
 			inputStep(),
@@ -96,7 +96,7 @@ export async function runNight(nightDir: string, target: string) {
 		// Also read state.json for the last step name
 		const state = readState<{ step: string }>(`${nightDir}/state.json`);
 		const stepLabel = state?.step ?? "unknown";
-		await appendLog("NightCrew", `resumed at ${stepLabel}`);
+		await appendLog("NightTrace", `resumed at ${stepLabel}`);
 
 		const result = await runner.resume(workflow, { input: saved.checkpoint.state.input }, { checkpoint: saved.checkpoint });
 		return result;

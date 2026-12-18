@@ -1,7 +1,7 @@
-# NightCrew Plan
+# NightTrace Plan
 
 ## Overview
-NightCrew is an automated agent team that performs routine developer tasks overnight on a target repository. The crew consists of five agents (Scout, Lead, Fixer, Checker, Reporter) that work sequentially and save progress to disk after each step.
+NightTrace is an automated agent team that performs routine developer tasks overnight on a target repository. The crew consists of five agents (Scout, Lead, Fixer, Checker, Reporter) that work sequentially and save progress to disk after each step.
 
 ## Target Repository
 The target repository is `vitatAkhil/node-schedule`, cloned at `../node-schedule`. Its main branch is `master`.
@@ -10,7 +10,7 @@ The 06:00 and 07:00 limits use `NIGHT_TZ`. A night starts with: `npm run night -
 
 ## Folder Structure
 ```
-nightcrew/
+nighttrace/
 ├── src/
 │   ├── cli.ts
 │   ├── agents/<agent>.ts
@@ -53,33 +53,30 @@ nightcrew/
 - Handles no human interaction during night shift
 
 ### Fixer
-- For each job, creates a branch `nightcrew/<job-id>` in the target repo
+- For each job, creates a branch `nighttrace/<job-id>` in the target repo
 - Starts from the latest master of my fork, in a clean working tree
 - Steps per job (in order, saving state after each):
-  1. **branch**: check target clean, `git checkout master`, `git pull --ff-only origin master`, `git checkout -B nightcrew/<job-id>`. NightCrew's own code runs these git commands.
-  2. **fix**: if `node_modules` missing, NightCrew runs `npm install`. For a package job, NightCrew runs `npm install <package>@<version>`. Write a prompt to `runs/<night>/jobs/<job-id>.prompt.txt` with the card's instructions, files, what "done" means, and rules: change only what this job needs; run `npm test`; do not commit, push or install packages; answer JOB DONE when finished. Run Tirion: `tirion --prompt @<prompt> --cd <target> --build-provider-profile <MODEL_PROVIDER> --build-base-model <MODEL_NAME> --format result-json --result-file runs/<night>/jobs/<job-id>.tirion.<round>.json --timeout 1800`. Pass args as a list (never through a shell). The program name comes from `TIRION_BIN` (default "tirion"). If `final_text` has no JOB DONE, resume the session with `tirion --resume <session_id>`. At most 4 rounds and 30 minutes total. Exit 75: wait 60s and retry (configurable via `NIGHTCREW_RETRY_WAIT_MS`), up to 3 times. Exit 143: "gave up: timeout". Any other non-zero: "gave up: Tirion exit <code>". Then NightCrew commits: `git add -A` and `git commit -m "nightcrew(<job-id>): <title>"`. If nothing changed: "gave up: no change". Tirion uses default permission mode `allow-and-record` (never asks a person, stays in sandbox, records what was blocked).
-  3. **test**: NightCrew runs `npm test` 3 times. If any run fails, send the job back to Tirion once on the same session with the last 60 lines of the failing output, then commit and test 3 times again. A second failure: "gave up: tests fail".
+  1. **branch**: check target clean, `git checkout master`, `git pull --ff-only origin master`, `git checkout -B nighttrace/<job-id>`. NightTrace's own code runs these git commands.
+  2. **fix**: if `node_modules` missing, NightTrace runs `npm install`. For a package job, NightTrace runs `npm install <package>@<version>`. Write a prompt to `runs/<night>/jobs/<job-id>.prompt.txt` with the card's instructions, files, what "done" means, and rules: change only what this job needs; run `npm test`; do not commit, push or install packages; answer JOB DONE when finished. Run Tirion: `tirion --prompt @<prompt> --cd <target> --build-provider-profile <MODEL_PROVIDER> --build-base-model <MODEL_NAME> --format result-json --result-file runs/<night>/jobs/<job-id>.tirion.<round>.json --timeout 1800`. Pass args as a list (never through a shell). The program name comes from `TIRION_BIN` (default "tirion"). If `final_text` has no JOB DONE, resume the session with `tirion --resume <session_id>`. At most 4 rounds and 30 minutes total. Exit 75: wait 60s and retry (configurable via `NIGHTTRACE_RETRY_WAIT_MS`), up to 3 times. Exit 143: "gave up: timeout". Any other non-zero: "gave up: Tirion exit <code>". Then NightTrace commits: `git add -A` and `git commit -m "nighttrace(<job-id>): <title>"`. If nothing changed: "gave up: no change". Tirion uses default permission mode `allow-and-record` (never asks a person, stays in sandbox, records what was blocked).
+  3. **test**: NightTrace runs `npm test` 3 times. If any run fails, send the job back to Tirion once on the same session with the last 60 lines of the failing output, then commit and test 3 times again. A second failure: "gave up: tests fail".
   4. **push**: placeholder, logs "push: prompt 6".
   5. **gate**: placeholder, logs "gate: prompt 6".
-- When a job gives up, commit whatever changed with "nightcrew(<job-id>): gave up: <reason>".
+- When a job gives up, commit whatever changed with "nighttrace(<job-id>): gave up: <reason>".
 - After every job, `git checkout master` so the next job starts clean.
 - Saves `runs/<night>/jobs/<job-id>.job.json`: status, steps done, every Tirion round with exit code and tool calls, commit hash, 3 test results, and give-up reason.
 - Logs one line per step in `night-shift.log`.
 - Add `--only <job-id>` to the night command to run one job only.
 
 ### Checker
-- Runs tests 3 times on the fix branch
-- Pushes the branch and opens a DRAFT pull request into master on my fork
-- Waits up to 15 minutes for that pull request's quality gate (read from SonarQube Cloud Web API)
-- If the quality gate passes, the Reporter marks the pull request ready with `gh pr ready`
-- If the quality gate fails, the job goes back to the Fixer once
-- A second failure means "gave up": the pull request stays a draft, with a comment that says why
-- Only a gate that is not ready after 15 minutes goes under "waits for you"
-- Runs Tirion review in ask mode (`tirion --mode ask --prompt ...`)
-- If anything fails, sends job back to Fixer once with reason
-- Second failure closes job as "gave up" with notes
-- Saves progress to disk after each step
-- Handles no human interaction during night shift
+- Steps per job after the Fixer completes, saving state after each step:
+  1. **test** (inherited): runs `npm test` 3 times.
+  2. **guard**: compares the job branch with master; refuses cheating fixes — a test file deleted, fewer test cases than on master, `.skip(` or `.only(` added, `package.json` "scripts" changed, `.github/` file changed, or a file outside the card's scope. The job becomes "gave up: guard: <reason>".
+  3. **push**: pushes the branch (`git push --force-with-lease origin nighttrace/<job-id>`) and opens a DRAFT pull request on the fork (`gh pr create --draft`). Saves the PR number and URL in the job record.
+  4. **gate**: polls SonarQube Cloud's quality gate every 30 seconds, up to 15 minutes. On "OK": applies the merge rule. On "ERROR": sends the job back to Tirion once for a fix, then re-tests, re-guards, and re-polls the gate. A second "ERROR": "gave up: quality gate" with a comment on the PR. Gate not ready after 15 minutes: "waits for you".
+- Merge rule (from `AUTO_MERGE` in `.env`, default `low-risk`):
+  - `low-risk`: gate OK and risk score ≤ 40 → mark ready and squash-merge into fork's master.
+  - gate OK and risk score > 40, or `AUTO_MERGE=off` → mark ready only, leave for review.
+- The Checker and Reporter share the jobs step in `src/agents/jobs.ts`.
 
 ### Reporter
 - Never opens pull requests (the Checker already opened the draft)
@@ -128,7 +125,7 @@ Each job card contains:
 
 ### Morning Report (`runs/<night>/morning-report.md`)
 ```markdown
-# NightCrew Morning Report - <date>
+# NightTrace Morning Report - <date>
 
 ## Summary
 - Total jobs: <count>

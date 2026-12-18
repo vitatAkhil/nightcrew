@@ -1,10 +1,10 @@
-# NightCrew Agents
+# NightTrace Agents
 
-This document outlines the hard rules and guidelines for the NightCrew agents that work on the target repository during the Night Shift hackathon.
+This document outlines the hard rules and guidelines for the NightTrace agents that work on the target repository during the Night Shift hackathon.
 
 ## Agent Team Composition
 
-The NightCrew consists of 5 Omega agents working in sequence:
+The NightTrace consists of 5 Omega agents working in sequence:
 1. Scout - Runs tests and identifies issues
 2. Lead - Prioritizes and selects jobs
 3. Fixer - Implements fixes
@@ -91,7 +91,7 @@ The NightCrew consists of 5 Omega agents working in sequence:
    - Priority
 
 ### Fixer Responsibilities
-1. Create branch `nightcrew/<job-id>` in target repo
+1. Create branch `nighttrace/<job-id>` in target repo
 2. Starts from the latest master of my fork, in a clean working tree
 3. Run Tirion headless for each job:
    ```

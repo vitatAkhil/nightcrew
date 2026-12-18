@@ -1,13 +1,13 @@
 /**
  * Logging — appends "time, agent, what happened" to runs/night-shift.log.
  * Times are ISO 8601 with NIGHT_TZ offset, e.g. 2026-12-18T02:27:32+05:30.
- * Uses NIGHTCREW_RUNS_DIR for the runs directory (default: "runs").
+ * Uses NIGHTTRACE_RUNS_DIR for the runs directory (default: "runs").
  */
 import { appendFile } from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 
 function getRunsDir(): string {
-	return process.env.NIGHTCREW_RUNS_DIR ?? "runs";
+	return process.env.NIGHTTRACE_RUNS_DIR ?? "runs";
 }
 
 function getRunsDirSync(): string {

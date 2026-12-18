@@ -25,7 +25,7 @@ const ROOT = join(__dirname, "..");
 // Isolate these tests from the real runs/night-shift.log
 const __testRunsDir = join(tmpdir(), `nightcrew-crash-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 mkdirSync(__testRunsDir, { recursive: true });
-process.env.NIGHTCREW_RUNS_DIR = __testRunsDir;
+process.env.NIGHTTRACE_RUNS_DIR = __testRunsDir;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -109,13 +109,19 @@ for (let i = 0; i < argv.length; i++) {
 function setResult(t) { if (resultFile) { mkdirSync(dirname(resultFile), { recursive: true }); writeFileSync(resultFile, t); } }
 const OK = JSON.stringify({ session_id: "fake-" + attempts, exit_code: 0, final_text: "JOB DONE", tools: { calls: [] } });
 if (BEHAVIOR === "success") {
-  if (targetDir) writeFileSync(join(targetDir, "nightcrew-fix.txt"), "fixed\\n");
+  if (targetDir) {
+    mkdirSync(join(targetDir, "lib"), { recursive: true });
+    writeFileSync(join(targetDir, "lib/nightcrew-fix.txt"), "fixed\\n");
+  }
   setResult(OK); process.exit(0);
 }
 if (BEHAVIOR === "no-change") { setResult(OK); process.exit(0); }
 if (BEHAVIOR === "slow-then-ok") {
   if (attempts === 1) { await new Promise(r => setTimeout(r, 5000)); }
-  if (targetDir) writeFileSync(join(targetDir, "nightcrew-fix.txt"), "fixed\\n");
+  if (targetDir) {
+    mkdirSync(join(targetDir, "lib"), { recursive: true });
+    writeFileSync(join(targetDir, "lib/nightcrew-fix.txt"), "fixed\\n");
+  }
   setResult(OK); process.exit(0);
 }
 setResult(OK); process.exit(0);
@@ -247,9 +253,10 @@ import("node:child_process").then(({ spawn: sp }) => {
 				...process.env,
 				NIGHT_TZ: "Asia/Kolkata",
 				NIGHT_NAME: nightName,
-				NIGHTCREW_RUNS_DIR: runsDir,
+				NIGHTTRACE_RUNS_DIR: runsDir,
+				NIGHTTRACE_SKIP_PREFLIGHT: "1",
 				TIRION_BIN: dispatchSh,
-				NIGHTCREW_RETRY_WAIT_MS: "100",
+				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
 			cwd: ROOT,
 			stdio: "ignore",
@@ -301,9 +308,10 @@ import("node:child_process").then(({ spawn: sp }) => {
 				...process.env,
 				NIGHT_TZ: "Asia/Kolkata",
 				NIGHT_NAME: nightName,
-				NIGHTCREW_RUNS_DIR: runsDir,
+				NIGHTTRACE_RUNS_DIR: runsDir,
+				NIGHTTRACE_SKIP_PREFLIGHT: "1",
 				TIRION_BIN: dispatchSh,
-				NIGHTCREW_RETRY_WAIT_MS: "100",
+				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
 			cwd: ROOT,
 			stdio: "ignore",
@@ -345,7 +353,7 @@ import("node:child_process").then(({ spawn: sp }) => {
 		assert.ok(readFileSync(join(nightDir, "scout.json"), "utf8"));
 
 		// job 1 was skipped on resume
-		const skipLine = log.find((l) => l.includes(`skip ${jobId1} (done)`));
+		const skipLine = log.find((l) => l.includes(`skip ${jobId1}`) && l.includes("(done"));
 		assert.ok(skipLine, `log should show ${jobId1} was skipped; got: ${log.join("\n")}`);
 	} finally {
 		rmSync(runsDir, { recursive: true, force: true });

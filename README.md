@@ -1,10 +1,10 @@
-# NightCrew
+# NightTrace
 
-NightCrew is an automated agent team that performs routine developer tasks overnight on a target repository.
+NightTrace is an automated agent team that performs routine developer tasks overnight on a target repository.
 
 ## Overview
 
-NightCrew consists of five agents (Scout, Lead, Fixer, Checker, Reporter) that work sequentially to:
+NightTrace consists of five agents (Scout, Lead, Fixer, Checker, Reporter) that work sequentially to:
 - Run tests and identify issues
 - Prioritize and select jobs for the night
 - Implement fixes
@@ -21,7 +21,7 @@ NightCrew consists of five agents (Scout, Lead, Fixer, Checker, Reporter) that w
 ## Project Structure
 
 ```
-nightcrew/
+nighttrace/
 ├── src/
 │   ├── cli.ts
 │   ├── agents/<agent>.ts

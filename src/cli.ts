@@ -1,15 +1,54 @@
 #!/usr/bin/env node
 
 /**
- * NightCrew CLI — entry point.
+ * NightTrace CLI — entry point.
  *
  * Usage: npm run night -- --target <path>
  * The night's name is today's date in NIGHT_TZ, or NIGHT_NAME env override.
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { runNight } from "./night.js";
 import { appendLog } from "./log.js";
 import { writeState, readState } from "./state.js";
+
+/**
+ * Bug B: Preflight check — verify tirion, git, npm, gh are available
+ * and that the target's origin remote is the expected fork.
+ */
+async function preflightCheck(target: string): Promise<void> {
+	// Allow tests to skip preflight (they use fake targets)
+	if (process.env.NIGHTTRACE_SKIP_PREFLIGHT) return;
+
+	// Resolve tirion binary: TIRION_BIN, else "tirion" on PATH, else ~/.local/bin/tirion
+	const tirionBin = process.env.TIRION_BIN
+		|| "tirion"
+		|| (existsSync(`${process.env.HOME}/.local/bin/tirion`) ? `${process.env.HOME}/.local/bin/tirion` : "tirion");
+
+	const tools = [
+		{ name: "tirion", bin: tirionBin },
+		{ name: "git", bin: "git" },
+		{ name: "npm", bin: "npm" },
+		{ name: "gh", bin: "gh" },
+	];
+
+	for (const t of tools) {
+		const result = spawnSync(t.bin, ["--version"], { timeout: 5000, encoding: "utf8" });
+		if (result.status !== 0) {
+			throw new Error(`Preflight failed: ${t.name} is not available (${result.stderr?.trim() || "not found"})`);
+		}
+	}
+
+	// Check that the target's origin remote points to the expected fork
+	const remoteResult = spawnSync("git", ["remote", "get-url", "origin"], { cwd: target, encoding: "utf8" });
+	const remoteUrl = remoteResult.stdout?.trim() || "";
+	// Accept both SSH (git@github.com:) and HTTPS (https://github.com/) formats
+	if (!remoteUrl.includes("github.com/vitatAkhil/node-schedule")) {
+		throw new Error(`Preflight failed: target origin is ${remoteUrl}, expected github.com/vitatAkhil/node-schedule`);
+	}
+
+	console.log("Preflight OK: tirion, git, npm, gh available; origin is vitatAkhil/node-schedule");
+}
 
 function parseArgs(): { target: string; onlyJobId?: string } {
 	const args = process.argv.slice(2);
@@ -28,7 +67,7 @@ function parseArgs(): { target: string; onlyJobId?: string } {
 }
 
 function getRunsDir(): string {
-	return process.env.NIGHTCREW_RUNS_DIR ?? "runs";
+	return process.env.NIGHTTRACE_RUNS_DIR ?? "runs";
 }
 
 function getNightName(): string {
@@ -63,15 +102,18 @@ async function main() {
 		await writeState(`${nightDir}/state.json`, existing);
 	}
 
-	await appendLog("NightCrew", `Starting night ${nightName} for ${target}`);
+	await appendLog("NightTrace", `Starting night ${nightName} for ${target}`);
+
+	// Bug B: Preflight before starting the night
+	await preflightCheck(target);
 
 	const result = await runNight(nightDir, target);
 
-	await appendLog("NightCrew", `Night ${nightName} finished: ${result.status}`);
-	console.log(`NightCrew ${nightName} finished: ${result.status}`);
+	await appendLog("NightTrace", `Night ${nightName} finished: ${result.status}`);
+	console.log(`NightTrace ${nightName} finished: ${result.status}`);
 }
 
 main().catch((err: unknown) => {
-	console.error("NightCrew failed:", err);
+	console.error("NightTrace failed:", err);
 	process.exit(1);
 });

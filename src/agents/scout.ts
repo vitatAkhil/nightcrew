@@ -66,6 +66,15 @@ function runCommand(
 		child.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
 		child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
 
+		// Handle spawn errors (e.g. ENOENT when program is missing)
+		child.on("error", (err) => {
+			if (!resolved) {
+				resolved = true;
+				clearTimeout(timer);
+				resolve({ code: 127, signal: null, stdout, stderr: err.message });
+			}
+		});
+
 		const timer = setTimeout(() => {
 			if (!resolved) {
 				resolved = true;

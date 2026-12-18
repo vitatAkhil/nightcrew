@@ -30,7 +30,7 @@ const ROOT = join(__dirname, "..");
 // Isolate these tests from the real runs/night-shift.log
 const __testRunsDir = join(tmpdir(), `nightcrew-fix-test-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 mkdirSync(__testRunsDir, { recursive: true });
-process.env.NIGHTCREW_RUNS_DIR = __testRunsDir;
+process.env.NIGHTTRACE_RUNS_DIR = __testRunsDir;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -133,7 +133,9 @@ if (BEHAVIOR === "success-with-change") {
   // find --cd from argv to locate the target dir
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--cd" && i + 1 < argv.length) {
-      writeFileSync(join(argv[i + 1], "change.txt"), "nightcrew change\\n");
+      const tgt = argv[i + 1];
+      mkdirSync(join(tgt, "lib"), { recursive: true });
+      writeFileSync(join(tgt, "lib/change.txt"), "nightcrew change\\n");
       break;
     }
   }
@@ -169,6 +171,11 @@ if (BEHAVIOR === "slow-once") {
     await new Promise(r => setTimeout(r, 5000));
     setResult(SUCCESS);
     process.exit(0);
+  }
+  // second attempt: write a file in lib/ so commit succeeds
+  if (targetDir) {
+    mkdirSync(join(targetDir, "lib"), { recursive: true });
+    writeFileSync(join(targetDir, "lib/nightcrew-fix.txt"), "fixed\\n");
   }
   setResult(SUCCESS);
   process.exit(0);
@@ -245,23 +252,23 @@ test("Fixer: a fix that passes", async () => {
 		const jobsTool = createJobsTool(nightDir);
 
 		const origTirionBin = process.env.TIRION_BIN;
-		const origRetryWait = process.env.NIGHTCREW_RETRY_WAIT_MS;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
 		process.env.TIRION_BIN = fakeSh;
-		process.env.NIGHTCREW_RETRY_WAIT_MS = "100";
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
 
 		try {
 			const result = await jobsTool.execute({});
 			assert.equal(result.status, "ok");
 
 			const finalState = readState(nightDir);
-			// Job should be passed or gave-up (no npm in target, so tests may fail)
+			// Job should be passed, gave-up or already-fixed (no npm in target, so tests may fail)
 			assert.ok(
-				["passed", "gave-up"].includes(finalState.jobs["test-pass"].status),
-				`job should be passed or gave-up, got ${finalState.jobs["test-pass"].status}`
+				["passed", "gave-up", "already-fixed"].includes(finalState.jobs["test-pass"].status),
+				`job should be passed or gave-up or already-fixed, got ${finalState.jobs["test-pass"].status}`
 			);
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
-			process.env.NIGHTCREW_RETRY_WAIT_MS = origRetryWait;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 		}
 	} finally {
 		cleanup(base);
@@ -317,18 +324,19 @@ test("Fixer: no change after fix gives up", async () => {
 		const jobsTool = createJobsTool(nightDir);
 
 		const origTirionBin = process.env.TIRION_BIN;
-		const origRetryWait = process.env.NIGHTCREW_RETRY_WAIT_MS;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
 		process.env.TIRION_BIN = fakeSh;
-		process.env.NIGHTCREW_RETRY_WAIT_MS = "100";
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
 
 		try {
 			await jobsTool.execute({});
 
 			const finalState = readState(nightDir);
+			// Bug E: issue-fix with no change → already-fixed, not gave-up
 			assert.equal(
 				finalState.jobs["test-no-change"].status,
-				"gave-up",
-				"job should give up when no change"
+				"already-fixed",
+				"job should be already-fixed when no change"
 			);
 			assert.ok(
 				finalState.jobs["test-no-change"].gaveUpReason?.includes("no change"),
@@ -336,7 +344,7 @@ test("Fixer: no change after fix gives up", async () => {
 			);
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
-			process.env.NIGHTCREW_RETRY_WAIT_MS = origRetryWait;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 		}
 	} finally {
 		cleanup(base);
@@ -392,21 +400,22 @@ test("Fixer: exit 75 twice then success (short retry wait)", async () => {
 		const jobsTool = createJobsTool(nightDir);
 
 		const origTirionBin = process.env.TIRION_BIN;
-		const origRetryWait = process.env.NIGHTCREW_RETRY_WAIT_MS;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
 		process.env.TIRION_BIN = fakeSh;
-		process.env.NIGHTCREW_RETRY_WAIT_MS = "100";
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
 
 		try {
 			await jobsTool.execute({});
 
 			const finalState = readState(nightDir);
+			// exit75-twice succeeds eventually but makes no file change → already-fixed for issue-fix
 			assert.ok(
-				["passed", "gave-up"].includes(finalState.jobs["test-exit-75"].status),
-				`job should be passed or gave-up, got: ${finalState.jobs["test-exit-75"].status}`
+				["passed", "gave-up", "already-fixed"].includes(finalState.jobs["test-exit-75"].status),
+				`job should be passed, gave-up or already-fixed, got: ${finalState.jobs["test-exit-75"].status}`
 			);
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
-			process.env.NIGHTCREW_RETRY_WAIT_MS = origRetryWait;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 		}
 	} finally {
 		cleanup(base);
@@ -462,9 +471,9 @@ test("Fixer: exit 143 gives up with timeout", async () => {
 		const jobsTool = createJobsTool(nightDir);
 
 		const origTirionBin = process.env.TIRION_BIN;
-		const origRetryWait = process.env.NIGHTCREW_RETRY_WAIT_MS;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
 		process.env.TIRION_BIN = fakeSh;
-		process.env.NIGHTCREW_RETRY_WAIT_MS = "100";
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
 
 		try {
 			await jobsTool.execute({});
@@ -481,7 +490,7 @@ test("Fixer: exit 143 gives up with timeout", async () => {
 			);
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
-			process.env.NIGHTCREW_RETRY_WAIT_MS = origRetryWait;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 		}
 	} finally {
 		cleanup(base);
@@ -578,9 +587,10 @@ test("Fixer: kill during fix and resume at fix", async () => {
 				...process.env,
 				NIGHT_TZ: "Asia/Kolkata",
 				NIGHT_NAME: nightName,
-				NIGHTCREW_RUNS_DIR: runsDir,
+				NIGHTTRACE_RUNS_DIR: runsDir,
+				NIGHTTRACE_SKIP_PREFLIGHT: "1",
 				TIRION_BIN: fakeSh,
-				NIGHTCREW_RETRY_WAIT_MS: "100",
+				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
 			cwd: ROOT,
 			stdio: "ignore",
@@ -626,9 +636,10 @@ test("Fixer: kill during fix and resume at fix", async () => {
 				...process.env,
 				NIGHT_TZ: "Asia/Kolkata",
 				NIGHT_NAME: nightName,
-				NIGHTCREW_RUNS_DIR: runsDir,
+				NIGHTTRACE_RUNS_DIR: runsDir,
+				NIGHTTRACE_SKIP_PREFLIGHT: "1",
 				TIRION_BIN: fakeSh,
-				NIGHTCREW_RETRY_WAIT_MS: "100",
+				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
 			cwd: ROOT,
 			stdio: "ignore",
@@ -703,25 +714,25 @@ test("Fixer: special chars in title commit", async () => {
 		const jobsTool = createJobsTool(nightDir);
 
 		const origTirionBin = process.env.TIRION_BIN;
-		const origRetryWait = process.env.NIGHTCREW_RETRY_WAIT_MS;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
 		process.env.TIRION_BIN = fakeSh;
-		process.env.NIGHTCREW_RETRY_WAIT_MS = "100";
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
 
 		try {
 			await jobsTool.execute({});
 
 			// Check that a commit exists on the branch with the special-char title
 			const branchResult = runSync(targetDir, "git", ["branch", "-a"]);
-			assert.ok(branchResult.stdout.includes("nightcrew/test-special"),
+			assert.ok(branchResult.stdout.includes("nighttrace/test-special"),
 				`branch should exist; branches: ${branchResult.stdout}`);
 
-			runSync(targetDir, "git", ["checkout", "nightcrew/test-special"]);
+			runSync(targetDir, "git", ["checkout", "nighttrace/test-special"]);
 			const logResult = runSync(targetDir, "git", ["log", "--format=%s", "-1"]);
-			assert.ok(logResult.stdout.includes("nightcrew(test-special)"),
+			assert.ok(logResult.stdout.includes("nighttrace(test-special)"),
 				`commit message should contain job id; got: ${logResult.stdout.trim()}`);
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
-			process.env.NIGHTCREW_RETRY_WAIT_MS = origRetryWait;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 		}
 	} finally {
 		cleanup(base);
@@ -786,9 +797,9 @@ test("Fixer: reads card as <id>.json", async () => {
 		const jobsTool = createJobsTool(nightDir);
 
 		const origTirionBin = process.env.TIRION_BIN;
-		const origRetryWait = process.env.NIGHTCREW_RETRY_WAIT_MS;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
 		process.env.TIRION_BIN = fakeSh;
-		process.env.NIGHTCREW_RETRY_WAIT_MS = "100";
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
 
 		try {
 			const result = await jobsTool.execute({});
@@ -796,7 +807,7 @@ test("Fixer: reads card as <id>.json", async () => {
 			assert.equal(result.status, "ok");
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
-			process.env.NIGHTCREW_RETRY_WAIT_MS = origRetryWait;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 		}
 	} finally {
 		cleanup(base);

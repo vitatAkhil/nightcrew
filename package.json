@@ -1,7 +1,7 @@
 {
-  "name": "nightcrew",
+  "name": "nighttrace",
   "version": "1.0.0",
-  "description": "Automated agent team that performs routine developer tasks overnight on a target repository",
+  "description": "NightTrace — automated agent team that performs routine developer tasks overnight on a target repository",
   "type": "module",
   "engines": {
     "node": ">=22.18"

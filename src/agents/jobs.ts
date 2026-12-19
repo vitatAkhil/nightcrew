@@ -23,6 +23,63 @@ export function countWorkJobs(jobs: Record<string, any>, jobIds: string[]): numb
   }).length;
 }
 
+/**
+ * Determine if a fix should be held before merging based on changes made.
+ * @param numstat - Output of `git diff master...HEAD --numstat` (lines "added<TAB>deleted<TAB>path")
+ * @param packageJsonDiff - Output of `git diff master...HEAD -- package.json`
+ * @returns A reason for holding the merge, or undefined if it's safe to merge
+ */
+export function mergeHoldReason(numstat: string, packageJsonDiff: string): string | undefined {
+  // Rule 1: if any path starts with "test/", return "the fix also changes tests"
+  const lines = numstat.trim().split("\n").filter(Boolean);
+  if (lines.some(line => line.split("\t")[2]?.startsWith("test/"))) {
+    return "the fix also changes tests";
+  }
+
+  // Rule 2: add up added + deleted over all paths except package-lock.json
+  let total = 0;
+  for (const line of lines) {
+    const parts = line.split("\t");
+    if (parts.length >= 3 && parts[2] !== "package-lock.json") {
+      const added = Number.parseInt(parts[0], 10) || 0;
+      const deleted = Number.parseInt(parts[1], 10) || 0;
+      total += added + deleted;
+    }
+  }
+  
+  if (total > 15) {
+    return `big change: ${total} lines`;
+  }
+
+  // Rule 3: check for major version updates in package.json
+  const pkgLines = packageJsonDiff.trim().split("\n").filter(Boolean);
+  const removedLines = pkgLines.filter(line => line.startsWith("-")); 
+  const addedLines = pkgLines.filter(line => line.startsWith("+"));
+
+  // Find matching packages between removed and added lines
+  for (const removed of removedLines) {
+    const removedMatch = removed.match(/"([^"]+)"\s*:\s*["']?\^?(\d+)\.\d+\.\d+["']?/);
+    if (!removedMatch) continue;
+    
+    const removedName = removedMatch[1];
+    const removedVersion = Number.parseInt(removedMatch[2], 10);
+
+    for (const added of addedLines) {
+      const addedMatch = added.match(/"([^"]+)"\s*:\s*["']?\^?(\d+)\.\d+\.\d+["']?/);
+      if (!addedMatch || addedMatch[1] !== removedName) continue;
+      
+      const addedVersion = Number.parseInt(addedMatch[2], 10);
+      
+      if (removedVersion !== addedVersion) {
+        return `major version update: ${removedName} ${removedVersion} to ${addedVersion}`;
+      }
+    }
+  }
+
+  // If no conditions met, it's safe to merge
+  return undefined;
+}
+
 type JobStep = "branch" | "fix" | "test" | "guard" | "push" | "gate";
 
 interface JobState {
@@ -42,6 +99,7 @@ interface JobState {
     lastTirionMessage?: string;
     testResultsData?: TestResultData[];
     omegaTirionResults?: OmegaTirionResult[];
+    holdReason?: string;
 }
 
 interface TestResultData {
@@ -663,6 +721,24 @@ async function stepGuard(
         reasons.push(`out-of-scope files: ${outOfScope.map(e => e.path).join(", ")}`);
     }
 
+    // Call mergeHoldReason to check for additional hold conditions
+    const numstatResult = await runCommand(
+        gitPath, ["diff", "master...HEAD", "--numstat"], { cwd: target, timeout: TIMEOUT_GIT }
+    );
+    if (numstatResult.exitCode !== 0) {
+        return { ok: false, details: `guard: numstat failed: ${numstatResult.stderr}` };
+    }
+    
+    const pkgJsonDiff = await runCommand(
+        gitPath, ["diff", "master...HEAD", "--", "package.json"], { cwd: target, timeout: TIMEOUT_GIT }
+    );
+    if (pkgJsonDiff.exitCode !== 0) {
+        return { ok: false, details: `guard: package.json diff failed: ${pkgJsonDiff.stderr}` };
+    }
+
+    const holdReason = mergeHoldReason(numstatResult.stdout, pkgJsonDiff.stdout);
+    if (holdReason) job.holdReason = holdReason;
+
     if (reasons.length > 0) return { ok: false, details: reasons.join("; ") };
     return { ok: true, details: "all checks passed" };
 }
@@ -946,11 +1022,13 @@ async function stepGate(
     const autoMerge = getAutoMerge();
     const riskScore = job.riskScore ?? 50;
 
-    if (autoMerge === "off" || riskScore > 40) {
+    if (autoMerge === "off" || riskScore > 40 || job.holdReason) {
         await runGh(target, ["pr", "ready", String(job.prNumber), "--repo", targetRepo], TIMEOUT_GIT);
         const commentBody = riskScore > 40
             ? `Quality gate passed. Waits for you: risk ${riskScore} (over 40).`
-            : `Quality gate passed. Waits for review (AUTO_MERGE=off).`;
+            : job.holdReason
+                ? `Quality gate passed. Waits for you: ${job.holdReason}.`
+                : `Quality gate passed. Waits for review (AUTO_MERGE=off).`;
         await runGh(target, ["pr", "comment", String(job.prNumber), "--repo", targetRepo, "--body", commentBody], TIMEOUT_GIT);
         return { ok: true, status: "ready-for-review" };
     }
@@ -1125,8 +1203,8 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                         if (!commitResult.ok && commitResult.error === "no change") {
                             if (job.kind === "issue-fix") {
                                 job.status = "already-fixed";
-                                job.gaveUpReason = "no change needed (already fixed)";
-                                await appendLog("Fixer", `${jobId}: already fixed`); break;
+                                job.gaveUpReason = "Tirion made no change";
+                                await appendLog("Fixer", `${jobId}: Tirion made no change; the SonarQube issue stays open`); break;
                             }
                             job.status = "gave-up"; jobGaveUp = true;
                             giveUpReason = "no change"; break;
@@ -1212,6 +1290,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
 
                 // Fix: Copy the giveUp reason to jobRecord so it shows in morning report
                 if (job.gaveUpReason) jobRecord.gaveUpReason = job.gaveUpReason;
+                if (job.holdReason) jobRecord.holdReason = job.holdReason;
 
                 await writeFile(`${jobsDir}/${jobId}.job.json`, JSON.stringify(jobRecord, null, 2));
                 await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
@@ -1219,6 +1298,20 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                 if (gitPath) {
                     await runCommand(gitPath, ["checkout", "master"], { cwd: target, timeout: TIMEOUT_GIT });
                     await sleep(500);
+                    
+                    // For package jobs, restore the original package versions
+                    if (job.kind === "package-update") {
+                        const npmPath = findNpm();
+                        if (npmPath) {
+                            const args = ["install", "--no-audit", "--no-fund"];
+                            const result = await runCommand(npmPath, args, { cwd: target, timeout: TIMEOUT_NPM });
+                            if (result.exitCode !== 0) {
+                                await appendLog("Jobs", `${jobId}: could not put packages back: ${result.stderr.split("\n")[0]}`);
+                            } else {
+                                await appendLog("Jobs", `${jobId}: put packages back to master's versions`);
+                            }
+                        }
+                    }
                 }
             }
 

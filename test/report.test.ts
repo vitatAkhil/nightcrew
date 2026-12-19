@@ -425,3 +425,161 @@ test("report: HTML 50k char heading line conversion under 1s", async () => {
 		cleanup(base);
 	}
 });
+
+// ---------------------------------------------------------------------------
+// 8. HTML security tests — escaping, bold, links (S8786)
+// ---------------------------------------------------------------------------
+
+test("report: HTML escapes <script> in job data", async () => {
+	const { base, night } = tmpNight();
+
+	writeFileSync(
+		join(night, "jobs", "xss-test.json"),
+		JSON.stringify({
+			id: "xss-test", kind: "issue-fix",
+			title: "Fix XSS",
+			status: "gave-up",
+			gaveUpReason: "<script>alert(1)</script>",
+			riskScore: 1
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(
+			html.includes("\u0026lt;script\u0026gt;") || html.includes("\u0026lt;script\u0026gt;"),
+			`\u003cscript\u003e should be escaped in HTML. Got:\n${html.slice(0, 500)}`
+		);
+		assert.ok(
+			!html.includes("\u003cscript\u003e"),
+			`\u003cscript\u003e tag should NOT appear unescaped in HTML`
+		);
+	} finally {
+		cleanup(base);
+	}
+});
+
+test("report: **bold** becomes \u003cstrong\u003e in HTML", async () => {
+	const { base, night } = tmpNight();
+
+	writeFileSync(
+		join(night, "jobs", "bold-test.json"),
+		JSON.stringify({
+			id: "bold-test", kind: "issue-fix",
+			title: "Bold test",
+			status: "gave-up",
+			gaveUpReason: "bold test reason",
+			riskScore: 1
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(
+			html.includes("\u003cstrong\u003ebold-test\u003c/strong\u003e"),
+			`**bold** should become \u003cstrong\u003e. Got:\n${html.slice(0, 800)}`
+		);
+	} finally {
+		cleanup(base);
+	}
+});
+
+test("report: [text](https://...) becomes \u003ca href=...\u003e link in HTML", async () => {
+	const { base, night } = tmpNight();
+
+	writeFileSync(
+		join(night, "jobs", "link-test.json"),
+		JSON.stringify({
+			id: "link-test", kind: "package-update",
+			title: "Link test",
+			status: "merged",
+			prNumber: 3,
+			prUrl: "https://github.com/vitatAkhil/node-schedule/pull/3",
+			riskScore: 10
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(
+			html.includes('\u003ca href="https://github.com/vitatAkhil/node-schedule/pull/3"\u003e'),
+			`http link should become \u003ca href=...\u003e. Got:\n${html.slice(0, 800)}`
+		);
+	} finally {
+		cleanup(base);
+	}
+});
+
+test("report: 50k char line of * finishes in under 1s (S8786 ReDoS)", async () => {
+	const { base, night } = tmpNight();
+
+	const longLine = "*".repeat(50000);
+	writeFileSync(
+		join(night, "jobs", "redos-test.json"),
+		JSON.stringify({
+			id: "redos-test", kind: "issue-fix",
+			title: longLine,
+			status: "gave-up",
+			gaveUpReason: "ReDoS test",
+			riskScore: 1
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		const start = Date.now();
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+		const elapsed = Date.now() - start;
+
+		assert.ok(
+			elapsed < 1000,
+			`50k char * line took ${elapsed}ms, must be under 1000ms (S8786 ReDoS)`
+		);
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(html.length > 0, "HTML should be generated");
+	} finally {
+		cleanup(base);
+	}
+});

@@ -8,6 +8,61 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { appendLog } from "../log.js";
 
+/** Escape &, <, >, " before any Markdown conversion. */
+function escapeHtml(s: string): string {
+	return s
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;");
+}
+
+/** Replace **bold** with <strong> using indexOf — no regex backtracking. */
+function convertBold(s: string): string {
+	const out: string[] = [];
+	let cursor = 0;
+	while (true) {
+		const open = s.indexOf("**", cursor);
+		if (open === -1) { out.push(s.slice(cursor)); break; }
+		const close = s.indexOf("**", open + 2);
+		if (close === -1) { out.push(s.slice(cursor)); break; }
+		out.push(s.slice(cursor, open));
+		out.push("<strong>");
+		out.push(s.slice(open + 2, close));
+		out.push("</strong>");
+		cursor = close + 2;
+	}
+	return out.join("");
+}
+
+/** Replace [text](url) with <a href="..."> only for http:// and https:// — indexOf, no regex. */
+function convertLinks(s: string): string {
+	const out: string[] = [];
+	let i = 0;
+	while (i < s.length) {
+		const openBr = s.indexOf("[", i);
+		if (openBr === -1) { out.push(s.slice(i)); break; }
+		const closeBrParen = s.indexOf("](", openBr + 1);
+		if (closeBrParen === -1) { out.push(s.slice(i)); break; }
+		const closeParen = s.indexOf(")", closeBrParen + 2);
+		if (closeParen === -1) { out.push(s.slice(i)); break; }
+		const text = s.slice(openBr + 1, closeBrParen);
+		const url = s.slice(closeBrParen + 2, closeParen);
+		out.push(s.slice(i, openBr));
+		if (url.startsWith("http://") || url.startsWith("https://")) {
+			out.push("<a href=\"");
+			out.push(escapeHtml(url));
+			out.push("\">" + text + "</a>");
+		} else {
+			out.push(text);
+		}
+		i = closeParen + 1;
+	}
+	return out.join("");
+}
+
+
+
 interface JobRecord {
 	id: string;
 	kind: string;
@@ -235,25 +290,26 @@ function buildHtml(
 	const waiting = jobs.filter((j) => j.status === "ready-for-review" || j.status === "waits-for-gate").length;
 	const gaveUp = jobs.filter((j) => j.status === "gave-up").length;
 
-	// Convert markdown links to HTML links
+	// Convert markdown to HTML, escape HTML first
 	const lines = md.split('\n');
 	const processed = lines.map((line) => {
+		// Escape HTML entities first
+		let escaped = escapeHtml(line);
+
 		// h2 before h1 to avoid double-match on ## lines
-		if (line.startsWith('## ')) {
-			return '<h2>' + line.slice(3) + '</h2>';
+		if (escaped.startsWith("## ")) {
+			return "<h2>" + escaped.slice(3) + "</h2>";
 		}
-		if (line.startsWith('# ') && !line.startsWith('##')) {
-			return '<h1>' + line.slice(2) + '</h1>';
+		if (escaped.startsWith("# ")) {
+			return "<h1>" + escaped.slice(2) + "</h1>";
 		}
-		if (line.startsWith('- ')) {
-			return '<li>' + line.slice(2) + '</li>';
+		if (escaped.startsWith('- ')) {
+			return '<li>' + convertLinks(convertBold(escaped.slice(2))) + '</li>';
 		}
-		return line;
+		return convertLinks(convertBold(escaped));
 	});
 	const htmlBody = processed
 		.join('\n')
-		.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
-		.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
 		.replace(/\n\n/g, '</p><p>')
 		.replace(/\n/g, '<br>');
 

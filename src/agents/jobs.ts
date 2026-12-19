@@ -13,6 +13,16 @@ import { readState, writeState } from "../state.js";
 import { runCommand } from "../run.js";
 import { findTirion, findGit, findNpm, findGh, isForkRemote } from "../tools.js";
 
+/**
+ * Count how many of the given job IDs have a status that is empty, "queued" or "in-progress".
+ */
+export function countWorkJobs(jobs: Record<string, any>, jobIds: string[]): number {
+  return jobIds.filter(jobId => {
+    const job = jobs[jobId];
+    return !job.status || job.status === "queued" || job.status === "in-progress";
+  }).length;
+}
+
 type JobStep = "branch" | "fix" | "test" | "guard" | "push" | "gate";
 
 interface JobState {
@@ -1036,12 +1046,15 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                     }
                 }
                 await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
-                return { status: "fork-check-failed" };
+                return { status: "fork-check-failed", jobCount: 0 };
             }
 
             const jobIds = onlyJobId
                 ? Object.keys(jobs).filter((id) => id === onlyJobId)
                 : Object.keys(jobs);
+
+            // Count jobs that are queued or in-progress
+            const jobCount = countWorkJobs(jobs, jobIds);
 
             for (const jobId of jobIds) {
                 const job = jobs[jobId];
@@ -1207,7 +1220,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
             await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
             await writeFile(`${nightDir}/jobs.json`, JSON.stringify({ processed: Object.keys(jobs).length, jobs }));
             await appendLog("Jobs", "All jobs processed");
-            return { status: "ok" };
+            return { status: "ok", jobCount: jobCount || 0 };
         },
     });
 }

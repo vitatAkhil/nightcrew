@@ -200,9 +200,11 @@ function jobIdForFlakyTest(name: string): string {
 }
 
 /**
- * Load finished job ids from all previous nights.
+ * Load finished job ids from all previous nights and the current night's
+ * state.json.  Any job whose card exists with a status other than "queued"
+ * is treated as already processed and excluded.
  */
-function loadFinishedJobIds(runsBase: string): Set<string> {
+function loadFinishedJobIds(runsBase: string, nightDir: string): Set<string> {
 	const finished = new Set<string>();
 	try {
 		const runsDir = runsBase;
@@ -225,6 +227,26 @@ function loadFinishedJobIds(runsBase: string): Set<string> {
 		}
 	} catch {
 		// skip if runs dir is unreadable
+	}
+
+	// Also exclude jobs from the current night's state.json whose status
+	// is anything other than "queued".
+	try {
+		const st = readState<{ jobs?: Record<string, { status?: string }>; roundState?: { doneJobIds?: string[]; gaveUpIds?: string[] } }>(`${nightDir}/state.json`);
+		if (st?.jobs) {
+			for (const [jid, jv] of Object.entries(st.jobs)) {
+				const jso = jv as { status?: string };
+				if (jso.status && jso.status !== "queued") {
+					finished.add(jid);
+				}
+			}
+		}
+		// Exclude doneJobIds and gaveUpIds from the round state
+		const rs = st?.roundState;
+		if (rs?.doneJobIds) rs.doneJobIds.forEach((id) => finished.add(id));
+		if (rs?.gaveUpIds) rs.gaveUpIds.forEach((id) => finished.add(id));
+	} catch {
+		// no state yet
 	}
 	return finished;
 }
@@ -314,7 +336,7 @@ export function createLeadTool(nightDir: string) {
 
 			// Load finished job ids to skip already-done jobs
 			const runsBase = nightDir.substring(0, nightDir.lastIndexOf("/"));
-			const finishedIds = loadFinishedJobIds(runsBase);
+			const finishedIds = loadFinishedJobIds(runsBase, nightDir);
 
 			// Build candidates from findings
 			const candidates: JobCandidate[] = [];

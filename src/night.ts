@@ -452,17 +452,34 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		await appendLog("NightTrace", `round ${roundState.round - 1} done`);
 	}
 
-	// ── Idle period: re-check gates and scout every NIGHTTRACE_IDLE_MS ─
+	// ── Idle period: re-check gates each NIGHTTRACE_IDLE_MS ─
 	await appendLog("NightTrace", `Idle period started: ${toIsoWithTz(new Date())}`);
 	while (nowInTz() < effectiveStop) {
 		const remaining = effectiveStop - nowInTz();
 		if (remaining <= 0) break;
 
+		// Re-check PR gates each idle cycle
 		await reCheckGates(nightDir, roundState.round);
-		// Run scout for new issues
-		roundState.step = "idle-scout";
-		saveRoundState(nightDir, roundState);
 		await appendLog("NightTrace", `round ${roundState.round}: idle re-check at ${toIsoWithTz(new Date())}`);
+
+		// If we're still before NIGHT_LAST_JOB, start a new round (fresh Scout/Lead/jobs)
+		if (nowInTz() < effectiveLastJob) {
+			await appendLog("NightTrace", `round ${roundState.round}: starting new round due to idle re-check`);
+			roundState.round++;
+			roundState.step = "scout";
+			saveRoundState(nightDir, roundState);
+
+			// Run the round workflow (scout → lead → jobs) in a new round
+			const workflow = createRoundWorkflow();
+			const result = await runner.run(workflow, {
+				input: { target: resolvedTarget, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
+			});
+
+			// Check if the Lead picked new jobs
+			const leadOutput = result?.output as { jobCount?: number } | undefined;
+			const newCount = leadOutput?.jobCount ?? 0;
+			await appendLog("NightTrace", `round ${roundState.round}: idle re-check found ${newCount} new jobs`);
+		}
 
 		const waitTime = Math.min(getIdleMs(), remaining);
 		if (waitTime <= 0) break;

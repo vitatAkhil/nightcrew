@@ -4,12 +4,25 @@
  * Reads config from .env, runs preflight checks, then executes the night shift.
  */
 import { findTirion, findGit, findNpm, findGh, isForkRemote } from "./tools.js";
+import { runCommand } from "./run.js";
 
 const nightName = process.env.NIGHT_NAME ?? new Date().toISOString().slice(0, 10);
 const runsDir = process.env.NIGHTTRACE_RUNS_DIR ?? "runs";
 
+// ─── Parse --until override ─────────────────────────────────────────
+function parseUntil(): string | undefined {
+  const raw = process.argv.find((v, i, a) => a[i - 1] === "--until");
+  if (!raw) return undefined;
+  const m = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) {
+    console.error(`--until must be HH:MM, got: ${raw}`);
+    process.exit(1);
+  }
+  return raw;
+}
+
 // ─── Preflight ───────────────────────────────────────────────────────
-async function preflight(): Promise<void> {
+async function preflight(target: string): Promise<void> {
   const errors: string[] = [];
 
   // tirion
@@ -42,12 +55,25 @@ async function preflight(): Promise<void> {
     process.exit(1);
   }
 
-  // remote check – accept both https and git@ SSH URLs
+  // remote check – TARGET_REPO must be fork
   const targetRepo = process.env.TARGET_REPO;
   if (!targetRepo) {
     errors.push("TARGET_REPO not set in .env");
   } else if (!isForkRemote(targetRepo)) {
     errors.push(`TARGET_REPO must be a fork remote, got: ${targetRepo}`);
+  }
+
+  // remote check – read target folder's real origin remote and verify
+  if (gitPath && target) {
+    try {
+      const result = await runCommand(gitPath, ["remote", "get-url", "origin"], { cwd: target, timeout: 10_000 });
+      const remoteUrl = result.stdout.trim();
+      if (remoteUrl && !isForkRemote(remoteUrl)) {
+        errors.push(`target origin remote must be a fork, got: ${remoteUrl}`);
+      }
+    } catch {
+      // if target doesn't have a remote yet, skip
+    }
   }
 
   if (errors.length > 0) {
@@ -65,7 +91,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  await preflight();
+  const target = process.argv.find((v, i, a) => a[i - 1] === "--target") ?? process.env.TARGET;
+  if (!target) {
+    console.error("--target required");
+    process.exit(1);
+  }
+
+  await preflight(target);
   await runNight();
 }
 
@@ -76,7 +108,8 @@ async function runNight(): Promise<void> {
     console.error("--target required");
     process.exit(1);
   }
-  await executeNight(`${runsDir}/${nightName}`, target);
+  const until = parseUntil();
+  await executeNight(`${runsDir}/${nightName}`, target, until);
 }
 
 main().catch((e) => {

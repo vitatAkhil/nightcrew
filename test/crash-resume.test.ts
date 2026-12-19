@@ -161,6 +161,13 @@ async function waitForCheckpoint(
 // ---------------------------------------------------------------------------
 
 test("crash-resume: scout and lead run once, jobs resume after kill during fix", async () => {
+	// Skip if Ollama provider not reachable (tool steps need a provider)
+	const ollamaCheck = spawnSync("ollama", ["list"], { timeout: 5000 });
+	if (ollamaCheck.status !== 0) {
+		console.log("crash-resume skipped: Ollama not reachable");
+		return;
+	}
+
 	const runsDir = getRunDir();
 	const targetDir = join(runsDir, "target");
 	const nightName = "test-night";
@@ -173,7 +180,6 @@ test("crash-resume: scout and lead run once, jobs resume after kill during fix",
 	// Init a clean git target with a bare origin
 	const originDir = join(runsDir, "origin.git");
 	mkdirSync(originDir, { recursive: true });
-	const { spawnSync } = await import("node:child_process");
 	spawnSync("git", ["init", "--bare"], { cwd: originDir });
 	spawnSync("git", ["init"], { cwd: targetDir });
 	spawnSync("git", ["config", "user.email", "test@nightcrew"], { cwd: targetDir });
@@ -255,6 +261,8 @@ import("node:child_process").then(({ spawn: sp }) => {
 				NIGHT_NAME: nightName,
 				NIGHTTRACE_RUNS_DIR: runsDir,
 				NIGHTTRACE_SKIP_PREFLIGHT: "1",
+				NIGHT_LAST_JOB: "23:59",
+				NIGHT_STOP: "23:59",
 				TIRION_BIN: dispatchSh,
 				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
@@ -310,6 +318,8 @@ import("node:child_process").then(({ spawn: sp }) => {
 				NIGHT_NAME: nightName,
 				NIGHTTRACE_RUNS_DIR: runsDir,
 				NIGHTTRACE_SKIP_PREFLIGHT: "1",
+				NIGHT_LAST_JOB: "23:59",
+				NIGHT_STOP: "23:59",
 				TIRION_BIN: dispatchSh,
 				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},

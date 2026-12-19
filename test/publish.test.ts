@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 
 // Import the functions directly for testing
-import { findSecrets, findEmails } from '../dist/publish.js';
+import { findSecrets, findEmails, checkNight } from '../dist/publish.js';
 
 test('findSecrets detects SonarQube token', () => {
   const fakeToken = "squ_" + "a".repeat(40);
@@ -31,4 +31,8 @@ test('findEmails filters out invalid emails', () => {
   const testText = "Contact someone@example.com or dev@corp.io or 1+bot@users.noreply.github.com";
   const result = findEmails(testText);
   assert.deepStrictEqual(result, ["dev@corp.io"]);
+});
+
+test('checkNight refuses a bad night name', () => {
+  assert.throws(() => checkNight(".", "../x"), /bad night name/);
 });

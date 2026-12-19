@@ -33,7 +33,7 @@ export function findSecrets(text: string): string[] {
 }
 
 export function findEmails(text: string): string[] {
-  const emailRegex = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+  const emailRegex = /[\w.%+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}/g;
   const matches = text.match(emailRegex) || [];
   
   return Array.from(new Set(matches.filter(email => 
@@ -43,6 +43,11 @@ export function findEmails(text: string): string[] {
 }
 
 export function checkNight(runsDir: string, night: string): { files: string[]; secrets: { file: string; kinds: string[] }[]; emails: { file: string; emails: string[] }[] } {
+  // Validate night name to prevent path traversal
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(night) || night.includes('..')) {
+    throw new Error('bad night name: ' + night);
+  }
+  
   const nightDir = join(runsDir, night);
   
   // Check if night folder exists
@@ -71,7 +76,7 @@ export function checkNight(runsDir: string, night: string): { files: string[]; s
         const stat = statSync(itemPath);
         
         // Skip temp directories
-        if (itemPath.includes('/tmp/')) {
+        if (item === 'tmp' && stat.isDirectory()) {
           continue;
         }
         
@@ -108,7 +113,8 @@ export function checkNight(runsDir: string, night: string): { files: string[]; s
           emails.push({ file, emails: foundEmails });
         }
       } catch (e) {
-        // Silently ignore read errors
+        // Fail closed: treat unreadable files as secrets
+        secrets.push({ file, kinds: ['could not read file'] });
       }
     }
   }

@@ -934,30 +934,33 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
 
             await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
 
-            // Safety check: the target's origin must be a fork (skippable for tests)
-            const gitPath = findGit();
-            if (gitPath && !process.env.NIGHTTRACE_SKIP_FORK_CHECK) {
-                try {
-                    const originResult = await runCommand(gitPath, ["remote", "get-url", "origin"], { cwd: target, timeout: 10_000 });
-                    const originUrl = originResult.stdout.trim();
-                    if (originUrl && !isForkRemote(originUrl)) {
-                        await appendLog("Jobs", `target ${target} is not the fork (origin ${originUrl})`);
-                        // Give up all queued jobs
-                        for (const jobId of Object.keys(jobs)) {
-                            const j = jobs[jobId];
-                            if (j.status === "queued" || j.status === "in-progress" || !j.status) {
-                                j.status = "gave-up";
-                                j.gaveUpReason = `target ${target} is not the fork (origin ${originUrl})`;
-                                const jobFile = `${jobsDir}/${jobId}.json`;
-                                await writeFile(jobFile, JSON.stringify(j, null, 2));
-                            }
-                        }
-                        await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
-                        return { status: "fork-check-failed" };
-                    }
-                } catch {
-                    // target may not have a git repo; skip check
+            // Safety check: the target's origin must be a fork.  
+            // Fail closed — if git fails, the URL is empty, or isForkRemote
+            // refuses it, every queued job gives up.
+            let originUrl = "";
+            try {
+                const gitPath = findGit();
+                if (gitPath) {
+                    const result = await runCommand(gitPath, ["config", "--get", "remote.origin.url"], { cwd: target, timeout: 10_000 });
+                    originUrl = result.stdout.trim();
                 }
+            } catch {
+                // git failed — fail closed below
+            }
+
+            if (!originUrl || !isForkRemote(originUrl)) {
+                await appendLog("Jobs", `target ${target} is not the fork (origin ${originUrl || "none"})`);
+                for (const jobId of Object.keys(jobs)) {
+                    const j = jobs[jobId];
+                    if (j.status === "queued" || j.status === "in-progress" || !j.status) {
+                        j.status = "gave-up";
+                        j.gaveUpReason = `target ${target} is not the fork (origin ${originUrl || "none"})`;
+                        const jobFile = `${jobsDir}/${jobId}.json`;
+                        await writeFile(jobFile, JSON.stringify(j, null, 2));
+                    }
+                }
+                await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
+                return { status: "fork-check-failed" };
             }
 
             const jobIds = onlyJobId

@@ -85,6 +85,12 @@ function tmpEnv(): { base: string; runsDir: string; targetDir: string } {
 	spawnSync("git", ["remote", "add", "origin", originDir], { cwd: targetDir });
 	spawnSync("git", ["push", "-u", "origin", "master"], { cwd: targetDir });
 
+		// Make git config --get remote.origin.url return the fork URL so
+		// the fork check passes, but redirect actual fetch/push/pull
+		// to the local bare repo via insteadOf.
+		spawnSync("git", ["config", "remote.origin.url", "https://github.com/vitatAkhil/node-schedule.git"], { cwd: targetDir });
+		spawnSync("git", ["config", `url.${originDir}.insteadOf`, "https://github.com/vitatAkhil/node-schedule.git"], { cwd: targetDir });
+
 	return { base, runsDir, targetDir };
 }
 
@@ -303,10 +309,10 @@ test("Fixer: a fix that passes", async () => {
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
-		const origSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
+
 		process.env.TIRION_BIN = fakeSh;
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
-		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
+
 
 		try {
 			const result = await jobsTool.execute({});
@@ -321,7 +327,7 @@ test("Fixer: a fix that passes", async () => {
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
-			process.env.NIGHTTRACE_SKIP_FORK_CHECK = origSkipFork;
+
 		}
 	} finally {
 		cleanup(base);
@@ -378,10 +384,10 @@ test("Fixer: no change after fix gives up", async () => {
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
-		const origSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
+
 		process.env.TIRION_BIN = fakeSh;
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
-		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
+
 
 		try {
 			await jobsTool.execute({});
@@ -400,7 +406,7 @@ test("Fixer: no change after fix gives up", async () => {
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
-			process.env.NIGHTTRACE_SKIP_FORK_CHECK = origSkipFork;
+
 		}
 	} finally {
 		cleanup(base);
@@ -457,10 +463,10 @@ test("Fixer: exit 75 twice then success (short retry wait)", async () => {
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
-		const origSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
+
 		process.env.TIRION_BIN = fakeSh;
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
-		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
+
 
 		try {
 			await jobsTool.execute({});
@@ -474,7 +480,7 @@ test("Fixer: exit 75 twice then success (short retry wait)", async () => {
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
-			process.env.NIGHTTRACE_SKIP_FORK_CHECK = origSkipFork;
+
 		}
 	} finally {
 		cleanup(base);
@@ -531,10 +537,10 @@ test("Fixer: exit 143 gives up with timeout", async () => {
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
-		const origSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
+
 		process.env.TIRION_BIN = fakeSh;
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
-		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
+
 
 		try {
 			await jobsTool.execute({});
@@ -552,7 +558,7 @@ test("Fixer: exit 143 gives up with timeout", async () => {
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
-			process.env.NIGHTTRACE_SKIP_FORK_CHECK = origSkipFork;
+
 		}
 	} finally {
 		cleanup(base);
@@ -591,6 +597,12 @@ test("Fixer: kill during fix and resume at fix", { timeout: 120_000 }, async () 
 		runSync(targetDir, "git", ["commit", "-m", "initial"]);
 		runSync(targetDir, "git", ["remote", "add", "origin", originDir]);
 		runSync(targetDir, "git", ["push", "-u", "origin", "master"]);
+
+		// Make git config --get remote.origin.url return the fork URL so
+		// the fork check passes, but redirect actual fetch/push/pull
+		// to the local bare repo via insteadOf.
+		runSync(targetDir, "git", ["config", "remote.origin.url", "https://github.com/vitatAkhil/node-schedule.git"]);
+		runSync(targetDir, "git", ["config", `url.${originDir}.insteadOf`, "https://github.com/vitatAkhil/node-schedule.git"]);
 
 		// Write scout.json so Lead doesn't fail
 		writeFileSync(
@@ -661,7 +673,6 @@ test("Fixer: kill during fix and resume at fix", { timeout: 120_000 }, async () 
 				NIGHT_NAME: nightName,
 				NIGHTTRACE_RUNS_DIR: runsDir,
 				NIGHTTRACE_SKIP_PREFLIGHT: "1",
-				NIGHTTRACE_SKIP_FORK_CHECK: "1",
 				NIGHTTRACE_GATE_MAX_MS: "200",
 				NIGHTTRACE_GATE_POLL_MS: "100",
 				NIGHTTRACE_IDLE_MS: "0",
@@ -719,7 +730,6 @@ test("Fixer: kill during fix and resume at fix", { timeout: 120_000 }, async () 
 				NIGHT_NAME: nightName,
 				NIGHTTRACE_RUNS_DIR: runsDir,
 				NIGHTTRACE_SKIP_PREFLIGHT: "1",
-				NIGHTTRACE_SKIP_FORK_CHECK: "1",
 				NIGHTTRACE_GATE_MAX_MS: "200",
 				NIGHTTRACE_GATE_POLL_MS: "100",
 				NIGHTTRACE_IDLE_MS: "0",
@@ -804,10 +814,10 @@ test("Fixer: special chars in title commit", async () => {
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
-		const origSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
+
 		process.env.TIRION_BIN = fakeSh;
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
-		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
+
 
 		try {
 			await jobsTool.execute({});
@@ -824,7 +834,7 @@ test("Fixer: special chars in title commit", async () => {
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
-			process.env.NIGHTTRACE_SKIP_FORK_CHECK = origSkipFork;
+
 		}
 	} finally {
 		cleanup(base);
@@ -890,10 +900,10 @@ test("Fixer: reads card as <id>.json", async () => {
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
-		const origSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
+
 		process.env.TIRION_BIN = fakeSh;
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
-		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
+
 
 		try {
 			const result = await jobsTool.execute({});
@@ -902,7 +912,7 @@ test("Fixer: reads card as <id>.json", async () => {
 		} finally {
 			process.env.TIRION_BIN = origTirionBin;
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
-			process.env.NIGHTTRACE_SKIP_FORK_CHECK = origSkipFork;
+
 		}
 	} finally {
 		cleanup(base);

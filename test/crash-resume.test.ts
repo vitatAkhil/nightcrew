@@ -211,6 +211,12 @@
 		spawnSync("git", ["remote", "add", "origin", originDir], { cwd: targetDir });
 		spawnSync("git", ["push", "-u", "origin", "master"], { cwd: targetDir });
 	
+		// Make git config --get remote.origin.url return the fork URL so
+		// the fork check passes, but redirect actual fetch/push/pull
+		// to the local bare repo via insteadOf.
+		spawnSync("git", ["config", "remote.origin.url", "https://github.com/vitatAkhil/node-schedule.git"], { cwd: targetDir });
+		spawnSync("git", ["config", `url.${originDir}.insteadOf`, "https://github.com/vitatAkhil/node-schedule.git"], { cwd: targetDir });
+
 		// Two fake tirions: one fast (for job 1 to finish), one slow (so we can kill during fix on job 2)
 		const fake1Mjs = writeFakeTirion(runsDir, "success", "job1");
 		const fake1Sh = makeShellWrapper(runsDir, fake1Mjs, "fake-tirion-1.sh");
@@ -281,7 +287,6 @@
 			NIGHT_NAME: nightName,
 			NIGHTTRACE_RUNS_DIR: runsDir,
 			NIGHTTRACE_SKIP_PREFLIGHT: "1",
-			NIGHTTRACE_SKIP_FORK_CHECK: "1",
 			NIGHT_LAST_JOB: "+30s",
 			NIGHT_STOP: "+40s",
 			TIRION_BIN: dispatchSh,

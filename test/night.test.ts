@@ -156,14 +156,12 @@ test("runNight with until +3s: stops cleanly and writes morning report", async (
 	const savedLastJob = process.env.NIGHT_LAST_JOB;
 	const savedIdle = process.env.NIGHTTRACE_IDLE_MS;
 	const savedRunsDir = process.env.NIGHTTRACE_RUNS_DIR;
-	const savedSkipFork = process.env.NIGHTTRACE_SKIP_FORK_CHECK;
 
 	process.env.NIGHT_TZ = "Asia/Kolkata";
 	process.env.NIGHT_STOP = "+3s";
 	process.env.NIGHT_LAST_JOB = "+2s";
 	process.env.NIGHTTRACE_IDLE_MS = "200";
 	process.env.NIGHTTRACE_RUNS_DIR = __nightRunsDir;
-	process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
 
 	try {
 		const { runNight } = await import("../dist/night.js");
@@ -191,8 +189,6 @@ test("runNight with until +3s: stops cleanly and writes morning report", async (
 		else delete process.env.NIGHTTRACE_IDLE_MS;
 		if (savedRunsDir !== undefined) process.env.NIGHTTRACE_RUNS_DIR = savedRunsDir;
 		else delete process.env.NIGHTTRACE_RUNS_DIR;
-		if (savedSkipFork !== undefined) process.env.NIGHTTRACE_SKIP_FORK_CHECK = savedSkipFork;
-		else delete process.env.NIGHTTRACE_SKIP_FORK_CHECK;
 		cleanup(base);
 	}
 });

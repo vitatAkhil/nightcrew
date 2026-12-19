@@ -219,7 +219,7 @@ function buildTirionPrompt(jobId: string, nightDir: string, target: string): str
 /**
  * Run a gh CLI command and return stdout. Uses GH_BIN env if set.
  */
-async function runGh(
+export async function runGh(
     cwd: string,
     args: string[],
     timeoutMs = 30_000

@@ -346,6 +346,20 @@ export function createLeadTool(nightDir: string) {
 			const runsBase = nightDir.substring(0, nightDir.lastIndexOf("/"));
 			const finishedIds = loadFinishedJobIds(runsBase, nightDir);
 
+			// Check for existing PRs
+			const { runGh } = await import("../agents/jobs.js");
+			let prResult = { code: 1, stdout: "", stderr: "" };
+			try {
+				prResult = await runGh(".", [
+					"pr", "list", "--repo", process.env.TARGET_REPO ?? "vitatAkhil/node-schedule",
+					"--state", "all", "--limit", "200", "--json", "headRefName,state"
+				], 30000);
+			} catch (e) {
+				prResult = { code: 1, stdout: "", stderr: "gh failed to start" };
+			}
+			const prStates = jobIdsWithPr(prResult.code === 0 ? prResult.stdout : "");
+		const skippedPr = { OPEN: 0, CLOSED: 0, MERGED: 0 } as Record<string, number>;
+
 			// Build candidates from findings
 			const candidates: JobCandidate[] = [];
 
@@ -353,6 +367,7 @@ export function createLeadTool(nightDir: string) {
 			for (const ft of scoutData.flakyTests ?? []) {
 				const id = jobIdForFlakyTest(ft.name);
 				if (finishedIds.has(id)) continue;
+			if (prStates.has(id)) { skippedPr[prStates.get(id) ?? "OPEN"] = (skippedPr[prStates.get(id) ?? "OPEN"] ?? 0) + 1; continue; }
 				candidates.push({
 					id,
 					kind: "flaky-test",
@@ -366,6 +381,7 @@ export function createLeadTool(nightDir: string) {
 			for (const pkg of scoutData.outdatedPackages ?? []) {
 				const id = jobIdForPackage(pkg.name);
 				if (finishedIds.has(id)) continue;
+			if (prStates.has(id)) { skippedPr[prStates.get(id) ?? "OPEN"] = (skippedPr[prStates.get(id) ?? "OPEN"] ?? 0) + 1; continue; }
 				candidates.push({
 					id,
 					kind: "package-update",
@@ -380,6 +396,7 @@ export function createLeadTool(nightDir: string) {
 			for (const issue of scoutData.sonarQubeIssues ?? []) {
 				const id = jobIdForSonarIssue(issue.key);
 				if (finishedIds.has(id)) continue;
+			if (prStates.has(id)) { skippedPr[prStates.get(id) ?? "OPEN"] = (skippedPr[prStates.get(id) ?? "OPEN"] ?? 0) + 1; continue; }
 				if (!isSonarIssueInScope(issue.file)) {
 					needsPerson.push({ key: issue.key, file: issue.file, message: issue.message });
 					continue;
@@ -393,7 +410,12 @@ export function createLeadTool(nightDir: string) {
 				});
 			}
 
-			// If there were issues outside scope, log and write them to needs-person.json
+				const prSkipTotal = skippedPr.OPEN + skippedPr.CLOSED + skippedPr.MERGED;
+		if (prSkipTotal > 0) {
+			await appendLog("Lead", `skipped ${prSkipTotal} job(s) that already have a PR (open ${skippedPr.OPEN}, closed by a person ${skippedPr.CLOSED}, merged ${skippedPr.MERGED})`);
+		}
+
+	// If there were issues outside scope, log and write them to needs-person.json
 			if (needsPerson.length > 0) {
 				await appendLog("Lead", `skipped ${needsPerson.length} SonarQube issue(s) outside lib/ and test/; a person must fix them`);
 				writeFileSync(`${nightDir}/needs-person.json`, JSON.stringify(needsPerson, null, 2));
@@ -510,4 +532,32 @@ export function createLeadTool(nightDir: string) {
 			};
 		},
 	});
+}
+
+/**
+ * Parse PR list JSON and return a Map of job IDs to their states.
+ * @param prListJson - Output of `gh pr list --state all --json headRefName,state`
+ * @returns Map of job ID to state ("OPEN", "CLOSED", or "MERGED")
+ */
+export function jobIdsWithPr(prListJson: string): Map<string, string> {
+	if (!prListJson || prListJson.trim() === "") {
+		return new Map();
+	}
+
+	try {
+		const prs = JSON.parse(prListJson);
+		const result = new Map<string, string>();
+
+		for (const pr of prs) {
+			if (pr.headRefName && pr.headRefName.startsWith("nighttrace/")) {
+				const jobId = pr.headRefName.substring("nighttrace/".length);
+				result.set(jobId, pr.state);
+			}
+		}
+
+		return result;
+	} catch (e) {
+		// Return empty map on invalid JSON
+		return new Map();
+	}
 }

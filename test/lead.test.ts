@@ -11,7 +11,7 @@
  */
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { readFileSync, rmSync, mkdirSync, writeFileSync, readdirSync } from "node:fs";
+import { readFileSync, rmSync, mkdirSync, writeFileSync, readdirSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,16 @@ const ROOT = join(__dirname, "..");
 const __leadRunsDir = join(tmpdir(), `nightcrew-lead-test-run-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 mkdirSync(__leadRunsDir, { recursive: true });
 process.env.NIGHTTRACE_RUNS_DIR = __leadRunsDir;
+
+// Fake gh binary for tests to avoid calling real gh
+const __fakeGh = join(__leadRunsDir, "fake-gh");
+writeFileSync(__fakeGh, "#!/bin/sh\necho '[]'\n");
+chmodSync(__fakeGh, 0o755);
+process.env.GH_BIN = __fakeGh;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Helpers

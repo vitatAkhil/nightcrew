@@ -255,8 +255,8 @@
 				flakyTests: [],
 				outdatedPackages: [],
 				sonarQubeIssues: [
-					{ key: "A1", type: "CODE_SMELL", severity: "MINOR", message: "fix A", file: "README.md", line: 1 },
-					{ key: "A2", type: "CODE_SMELL", severity: "MINOR", message: "fix B", file: "README.md", line: 1 },
+					{ key: "A1", type: "CODE_SMELL", severity: "MINOR", message: "fix A", file: "lib/nightcrew-fix.txt", line: 1 },
+					{ key: "A2", type: "CODE_SMELL", severity: "MINOR", message: "fix B", file: "lib/nightcrew-fix.txt", line: 1 },
 				],
 			})
 		);
@@ -274,8 +274,8 @@
 					flakyTests: [],
 					outdatedPackages: [],
 					sonarQubeIssues: [
-						{ key: "A1", type: "CODE_SMELL", severity: "MINOR", message: "fix A", file: "README.md", line: 1 },
-						{ key: "A2", type: "CODE_SMELL", severity: "MINOR", message: "fix B", file: "README.md", line: 1 },
+						{ key: "A1", type: "CODE_SMELL", severity: "MINOR", message: "fix A", file: "lib/nightcrew-fix.txt", line: 1 },
+						{ key: "A2", type: "CODE_SMELL", severity: "MINOR", message: "fix B", file: "lib/nightcrew-fix.txt", line: 1 },
 					],
 				},
 			})

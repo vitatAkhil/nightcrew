@@ -223,8 +223,8 @@ test("Lead skips job ids already finished in state", async () => {
 		flakyTests: [],
 		outdatedPackages: [],
 		sonarQubeIssues: [
-			{ key: "AXX001", type: "CODE_SMELL", severity: "MINOR", message: "skip me", file: "src/log.ts", line: 5 },
-			{ key: "AXX002", type: "CODE_SMELL", severity: "INFO", message: "pick me", file: "src/state.ts", line: 12 },
+			{ key: "AXX001", type: "CODE_SMELL", severity: "MINOR", message: "skip me", file: "lib/log.js", line: 5 },
+			{ key: "AXX002", type: "CODE_SMELL", severity: "INFO", message: "pick me", file: "lib/state.js", line: 12 }
 		],
 	}));
 

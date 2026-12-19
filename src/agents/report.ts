@@ -304,6 +304,20 @@ function buildMarkdown(
 	}
 	lines.push(``);
 
+	// Check for needs-person.json and add section if exists
+	const needsPersonPath = `${nightDir}/needs-person.json`;
+	if (existsSync(needsPersonPath)) {
+		const needsPersonData = JSON.parse(readFileSync(needsPersonPath, "utf8"));
+		lines.push(`## Needs a person`);
+		lines.push(``);
+		for (const issue of needsPersonData) {
+			lines.push(`- ${issue.file ?? "(no file)"}: ${issue.message}`);
+		}
+		lines.push(``);
+		lines.push(`NightTrace only changes lib/ and test/, so it skips these.`);
+		lines.push(``);
+	}
+
 	// Numbers
 	lines.push(`## Numbers`);
 	lines.push(``);

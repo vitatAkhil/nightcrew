@@ -75,8 +75,8 @@ const smallScout = {
 		{ name: "mock-pkg-b", current: "2.0.0", wanted: "2.1.0", latest: "2.1.0", location: ROOT, risk: "low" as const },
 	],
 	sonarQubeIssues: [
-		{ key: "AXX001", type: "CODE_SMELL", severity: "MINOR", message: "unused var", file: "src/log.ts", line: 5 },
-		{ key: "AXX002", type: "CODE_SMELL", severity: "INFO", message: "dead code", file: "src/state.ts", line: 12 },
+		{ key: "AXX001", type: "CODE_SMELL", severity: "MINOR", message: "unused var", file: "lib/log.ts", line: 5 },
+		{ key: "AXX002", type: "CODE_SMELL", severity: "INFO", message: "dead code", file: "lib/state.ts", line: 12 },
 	],
 };
 

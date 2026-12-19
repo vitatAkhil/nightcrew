@@ -17,6 +17,12 @@ const __bugfixRunsDir = join(tmpdir(), `nightcrew-bugfix-test-${Date.now()}-${Ma
 mkdirSync(__bugfixRunsDir, { recursive: true });
 process.env.NIGHTTRACE_RUNS_DIR = __bugfixRunsDir;
 
+// Fake gh binary for tests to avoid calling real gh
+const __fakeGh = join(__bugfixRunsDir, "fake-gh");
+writeFileSync(__fakeGh, "#!/bin/sh\necho '[]'\n");
+chmodSync(__fakeGh, 0o755);
+process.env.GH_BIN = __fakeGh;
+
 /* ------------------------------------------------------------------ */
 /* Bug 1: getOutdatedPackages parses stdout when exit code != 0       */
 /* ------------------------------------------------------------------ */

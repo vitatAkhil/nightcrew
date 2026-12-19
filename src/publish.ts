@@ -1,5 +1,5 @@
 import { accessSync, readFileSync, readdirSync, statSync, existsSync } from 'fs';
-import { join } from 'path';
+import { join, resolve, basename, sep } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname } from 'path';
 
@@ -48,7 +48,11 @@ export function checkNight(runsDir: string, night: string): { files: string[]; s
     throw new Error('bad night name: ' + night);
   }
   
-  const nightDir = join(runsDir, night);
+  const base = resolve(runsDir);
+  const nightDir = resolve(base, basename(night));
+  if (!nightDir.startsWith(base + sep)) {
+    throw new Error('bad night name: ' + night);
+  }
   
   // Check if night folder exists
   try {

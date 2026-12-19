@@ -121,12 +121,32 @@ function makeShellWrapper(base: string, mjs: string, name: string): string {
 	return sh;
 }
 
-/** Restore env vars after a test. */
-function restoreEnv(envs: Record<string, string | undefined>) {
+/** Restore env vars and __ntFetchMock after a test. */
+function restoreEnv(envs: Record<string, string | undefined>, prevMock?: unknown) {
 	for (const [k, v] of Object.entries(envs)) {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
+	if (prevMock !== undefined) (globalThis as any).__ntFetchMock = prevMock;
+	else delete (globalThis as any).__ntFetchMock;
+}
+
+/** Parse gateResponse JSON into the shape pollSonarGate expects (projectStatus.status). */
+function buildGateBody(raw: string): { projectStatus?: { status?: string; failedCriteria?: any[] } } {
+	try {
+		const obj = JSON.parse(raw);
+		// Support both flat { status: "OK" } and nested { projectStatus: { status: "OK" } }
+		if (obj.projectStatus) return obj;
+		if (obj.status) return { projectStatus: { status: obj.status, failedCriteria: obj.details ? [{ parameter: "details", op: ":", threshold: obj.details }] : [] } };
+		return obj;
+	} catch {
+		return {};
+	}
+}
+
+/** Parse SONAR_ISSUES_RESPONSE text into array of issue objects. */
+function parseSonarIssues(raw: string): any[] {
+	try { return JSON.parse(raw); } catch { return []; }
 }
 
 /** Setup: create fake binaries and state for a single-job test. */
@@ -171,18 +191,25 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 		TIRION_BIN: process.env.TIRION_BIN,
 		GH_BIN: process.env.GH_BIN,
 		NPM_BIN: process.env.NPM_BIN,
-		SONAR_GATE_RESPONSE: process.env.SONAR_GATE_RESPONSE,
-		SONAR_ISSUES_RESPONSE: process.env.SONAR_ISSUES_RESPONSE,
 		AUTO_MERGE: process.env.AUTO_MERGE,
 		NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
 	};
 	process.env.TIRION_BIN = fakeTirionSh;
 	process.env.GH_BIN = fakeGhSh;
 	process.env.NPM_BIN = fakeNpmSh;
-	process.env.SONAR_GATE_RESPONSE = gateResponse;
 	process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
 
-	return { nightDir, saved };
+	// Inject fake fetch for pollSonarGate / fetchSonarIssues via globalThis.__ntFetchMock
+	const prevMock = (globalThis as any).__ntFetchMock;
+	const gateBody = buildGateBody(gateResponse);
+	(globalThis as any).__ntFetchMock = async (url: string | URL) => {
+		const body = typeof url === "string" && url.includes("/api/issues/")
+			? { issues: parseSonarIssues(process.env.SONAR_ISSUES_RESPONSE ?? "[]") }
+			: gateBody;
+		return { json: async () => body };
+	};
+
+	return { nightDir, saved, prevMock };
 }
 
 // ---------------------------------------------------------------------------

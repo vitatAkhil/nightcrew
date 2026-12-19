@@ -178,20 +178,8 @@ export async function pollSonarGate(
     maxWaitMs?: number,
     fetchFn?: typeof fetch
 ): Promise<{ status: "OK" | "ERROR" | "NOT_READY"; details?: string; notFound?: boolean }> {
-    // Test-only: use SONAR_GATE_RESPONSE env var as mock response
-    if (process.env.SONAR_GATE_RESPONSE) {
-        try {
-            const body = JSON.parse(process.env.SONAR_GATE_RESPONSE);
-            const gateStatus = body.projectStatus?.status ?? body.status;
-            if (gateStatus === "OK") return { status: "OK" };
-            if (gateStatus === "ERROR") return { status: "ERROR", details: body.details ?? "mock error" };
-            return { status: "NOT_READY" };
-        } catch {
-            return { status: "NOT_READY" };
-        }
-    }
-
-    const f = fetchFn ?? fetch;
+    // Test injection point: use fake fetch if provided
+    const f = (globalThis as any).__ntFetchMock ?? fetchFn ?? fetch;
     const url = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${sonarProjectKey}&pullRequest=${prNumber}`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
@@ -243,16 +231,8 @@ export async function fetchSonarIssues(
     prNumber: number,
     fetchFn?: typeof fetch
 ): Promise<string[]> {
-    // Test-only: use SONAR_ISSUES_RESPONSE env var as mock
-    if (process.env.SONAR_ISSUES_RESPONSE) {
-        try {
-            return JSON.parse(process.env.SONAR_ISSUES_RESPONSE);
-        } catch {
-            return [];
-        }
-    }
-
-    const f = fetchFn ?? fetch;
+    // Test injection point: use fake fetch if provided
+    const f = (globalThis as any).__ntFetchMock ?? fetchFn ?? fetch;
     const url = `https://sonarcloud.io/api/issues/search?componentKeys=${sonarProjectKey}&pullRequest=${prNumber}&resolved=false`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();

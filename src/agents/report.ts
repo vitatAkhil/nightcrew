@@ -164,13 +164,14 @@ function countTirionRetries(logLines: string[]): number {
 	return count;
 }
 
-/** Count restarts from the log. */
-function countRestarts(logLines: string[]): number {
-	let count = 0;
-	for (const line of logLines) {
-		if (line.includes("resumed at")) count++;
+/** Read resume count from state.json */
+function readResumeCount(nightDir: string): number {
+	try {
+		const state = JSON.parse(readFileSync(`${nightDir}/state.json`, "utf8"));
+		return state.roundState?.resumeCount ?? 0;
+	} catch {
+		return 0;
 	}
-	return count;
 }
 
 /** Build the Markdown morning report. */
@@ -277,7 +278,7 @@ function buildMarkdown(
 	// What went wrong (always present)
 	lines.push(`## What went wrong`);
 	lines.push(``);
-	if (gaveUp.length === 0 && countTirionRetries(logLines) === 0 && countRestarts(logLines) === 0) {
+	if (gaveUp.length === 0 && countTirionRetries(logLines) === 0 && readResumeCount(nightDir) === 0) {
 		lines.push(`Nothing went wrong — all jobs completed cleanly.`);
 	} else {
 		if (gaveUp.length > 0) {
@@ -289,7 +290,7 @@ function buildMarkdown(
 		if (retries > 0) {
 			lines.push(`- Tirion retries: ${retries} (exit 75 or timeout)`);
 		}
-		const restarts = countRestarts(logLines);
+		const restarts = readResumeCount(nightDir);
 		if (restarts > 0) {
 			lines.push(`- Resumed from checkpoint: ${restarts} times`);
 		}

@@ -503,7 +503,7 @@ async function stepFix(
         }
         // Exit 2 (usage error) cannot be fixed by retrying
         if (exitCode === 2) {
-            return { ok: false, error: `Tirion exit ${exitCode}`, rounds };
+            return { ok: false, error: `Tirion exit ${exitCode} (usage error)`, rounds };
         }
         // Exit 1 (runtime/stream error): if we got a session id, resume from it
         if (exitCode === 1 && currentSessionId) {
@@ -1209,6 +1209,9 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                     job.status = "gave-up";
                 }
                 jobRecord.status = job.status;
+
+                // Fix: Copy the giveUp reason to jobRecord so it shows in morning report
+                if (job.gaveUpReason) jobRecord.gaveUpReason = job.gaveUpReason;
 
                 await writeFile(`${jobsDir}/${jobId}.job.json`, JSON.stringify(jobRecord, null, 2));
                 await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });

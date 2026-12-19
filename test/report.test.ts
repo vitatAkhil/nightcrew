@@ -430,6 +430,57 @@ test("report: HTML 50k char heading line conversion under 1s", async () => {
 // 8. HTML security tests — escaping, bold, links (S8786)
 // ---------------------------------------------------------------------------
 
+test("report: resume count is shown in report", async () => {
+const { base, night } = tmpNight();
+
+// Seed job cards with a gave-up job
+writeFileSync(
+	join(night, "jobs", "flaky-test-x.json"),
+	JSON.stringify({
+		id: "flaky-test-x", kind: "flaky-test",
+		title: "Flaky test X", status: "gave-up",
+		gaveUpReason: "Tirion exit 2 (usage error)",
+		riskScore: 5
+	}, null, 2)
+);
+
+// Create state.json with resumeCount
+writeFileSync(
+	join(night, "state.json"),
+	JSON.stringify({
+		roundState: {
+			resumeCount: 1
+		}
+	}, null, 2)
+);
+
+// Create a log with resume entries
+writeFileSync(join(night, "..", "night-shift.log"), "NightTrace, resumed at round 1\nNightTrace, resumed at round 2\n");
+
+try {
+	const { createReportTool } = await import("../dist/agents/report.js");
+	const tool = createReportTool(night);
+
+	await tool.execute({
+		target: ".",
+		roundsCompleted: 1,
+		hoursWorked: "0.5"
+	});
+
+	const md = readFileSync(join(night, "morning-report.md"), "utf8");
+	assert.ok(
+		md.includes("Resumed from checkpoint: 1 times"),
+		"should show resume count in report"
+	);
+	assert.ok(
+		md.includes("Tirion exit 2 (usage error)"),
+		"should show gave-up reason in report"
+	);
+} finally {
+	cleanup(base);
+}
+});
+
 test("report: HTML escapes <script> in job data", async () => {
 	const { base, night } = tmpNight();
 

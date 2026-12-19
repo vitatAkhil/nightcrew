@@ -165,6 +165,8 @@ interface RoundState {
 	stopTime?: number;
 	/** Last-job time in ms (computed at night start, preserved across resume). */
 	lastJobTime?: number;
+	/** Resume count for checkpoints. */
+	resumeCount?: number;
 }
 
 // ─── Workflow factory (used per round for scout + lead + jobs) ────────
@@ -360,6 +362,13 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			if (loaded.lastJobTime) roundState.lastJobTime = loaded.lastJobTime;
 		}
 		await appendLog("NightTrace", `resumed at round ${roundState.round}, step ${roundState.step}`);
+
+		// Increment resume count and save state
+		if (!roundState.resumeCount) {
+			roundState.resumeCount = 0;
+		}
+		roundState.resumeCount++;
+		saveRoundState(nightDir, roundState);
 	}
 
 	// Use restored times on resume, freshly computed times on new runs
@@ -456,6 +465,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		saveRoundState(nightDir, roundState);
 
 		await appendLog("NightTrace", `round ${roundState.round - 1} done`);
+
 	}
 
 	// ── Idle period: re-check gates each NIGHTTRACE_IDLE_MS ─
@@ -486,6 +496,9 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			const leadOutput = result?.output as { jobCount?: number } | undefined;
 			const newCount = leadOutput?.jobCount ?? 0;
 			await appendLog("NightTrace", `round ${roundState.round}: idle re-check found ${newCount} new jobs`);
+
+			roundState.roundsCompleted++;
+			saveRoundState(nightDir, roundState);
 		}
 
 		const waitTime = Math.min(getIdleMs(), remaining);

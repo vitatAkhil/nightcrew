@@ -10,7 +10,8 @@
     "build": "tsc",
     "test": "node --test --test-force-exit test/*.test.ts",
     "lint": "eslint src/**/*.ts",
-    "night": "npm run build && node --env-file-if-exists=.env dist/cli.js"
+    "night": "npm run build && node --env-file-if-exists=.env dist/cli.js",
+    "publish-night": "node dist/publish.js"
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.5.0",

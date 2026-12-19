@@ -41,8 +41,8 @@ export function mergeHoldReason(numstat: string, packageJsonDiff: string): strin
   for (const line of lines) {
     const parts = line.split("\t");
     if (parts.length >= 3 && parts[2] !== "package-lock.json") {
-      const added = parseInt(parts[0], 10) || 0;
-      const deleted = parseInt(parts[1], 10) || 0;
+      const added = Number.parseInt(parts[0], 10) || 0;
+      const deleted = Number.parseInt(parts[1], 10) || 0;
       total += added + deleted;
     }
   }
@@ -62,13 +62,13 @@ export function mergeHoldReason(numstat: string, packageJsonDiff: string): strin
     if (!removedMatch) continue;
     
     const removedName = removedMatch[1];
-    const removedVersion = parseInt(removedMatch[2], 10);
+    const removedVersion = Number.parseInt(removedMatch[2], 10);
 
     for (const added of addedLines) {
       const addedMatch = added.match(/"([^"]+)"\s*:\s*["']?\^?(\d+)\.\d+\.\d+["']?/);
       if (!addedMatch || addedMatch[1] !== removedName) continue;
       
-      const addedVersion = parseInt(addedMatch[2], 10);
+      const addedVersion = Number.parseInt(addedMatch[2], 10);
       
       if (removedVersion !== addedVersion) {
         return `major version update: ${removedName} ${removedVersion} to ${addedVersion}`;

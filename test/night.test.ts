@@ -178,6 +178,15 @@ test("runNight with until +3s: stops cleanly and writes morning report", async (
 			existsSync(join(night, "morning-report.html")),
 			"morning-report.html should be written"
 		);
+		assert.ok(
+			existsSync(join(night, "trace.json")),
+			"trace.json should be written"
+		);
+		const traceContent = readFileSync(join(night, "trace.json"), "utf8"); 
+		assert.ok(
+			traceContent.includes("workflow.step.started"),
+			"trace.json should contain workflow step started events"
+		);
 	} finally {
 		if (savedTz !== undefined) process.env.NIGHT_TZ = savedTz;
 		else delete process.env.NIGHT_TZ;
@@ -415,6 +424,84 @@ test("jobs give up when target origin is not a fork", async () => {
 	} finally {
 		if (savedGh) process.env.GH_BIN = savedGh; else delete process.env.GH_BIN;
 		if (savedSonar) process.env.SONAR_HOST_URL = savedSonar; else delete process.env.SONAR_HOST_URL;
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// 8. New test: CLI child process with trace file
+// ---------------------------------------------------------------------------
+
+test("CLI child process creates trace file", async () => {
+	const base = join(tmpdir(), `nightcrew-cli-test-${Date.now()}`);
+	const tmpDir = join(base, "cli-night");
+	mkdirSync(tmpDir, { recursive: true });
+	
+	// Create a simple package.json with a test script
+	writeFileSync(join(tmpDir, "package.json"), JSON.stringify({
+		name: "test-target",
+		scripts: {
+			test: "node -e 0"
+		}
+	}, null, 2));
+	
+	// Initialize git repo
+	spawnSync("git", ["init"], { cwd: tmpDir });
+	spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir });
+	spawnSync("git", ["config", "user.name", "Test User"], { cwd: tmpDir });
+	spawnSync("git", ["add", "-A"], { cwd: tmpDir });
+	spawnSync("git", ["commit", "-m", "initial"], { cwd: tmpDir });
+	
+	const savedTz = process.env.NIGHT_TZ;
+	const savedStop = process.env.NIGHT_STOP;
+	const savedLastJob = process.env.NIGHT_LAST_JOB;
+	const savedIdle = process.env.NIGHTTRACE_IDLE_MS;
+	const savedRunsDir = process.env.NIGHTTRACE_RUNS_DIR;
+	const savedSonar = process.env.SONAR_HOST_URL;
+	const savedGh = process.env.GH_BIN;
+	const savedSkipPreflight = process.env.NIGHTTRACE_SKIP_PREFLIGHT;
+	
+	process.env.NIGHT_TZ = "Asia/Kolkata";
+	process.env.NIGHT_STOP = "+5s";
+	process.env.NIGHT_LAST_JOB = "+2s";
+	process.env.NIGHTTRACE_IDLE_MS = "200";
+	process.env.NIGHTTRACE_SKIP_PREFLIGHT = "1";
+	process.env.NIGHT_NAME = 'cli-trace-test';
+	process.env.SONAR_HOST_URL = "http://127.0.0.1:9";
+	const fakeGh = join(base, "fake-gh");
+	writeFileSync(fakeGh, "#!/bin/sh\nexit 0\n");
+	spawnSync("chmod", ["+x", fakeGh]);
+	process.env.GH_BIN = fakeGh;
+	process.env.NIGHTTRACE_RUNS_DIR = base;
+	
+	try {
+		const child = spawnSync("node", ["dist/cli.js", "--target", tmpDir], {
+			cwd: ROOT,
+			timeout: 30000,
+			stdio: "pipe"
+		});
+		
+		assert.ok(child.status === 0, `CLI should exit with code 0, got ${child.status}`);
+		assert.ok(!child.stderr.toString().includes("OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT"), 
+			"stderr should not contain OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT");
+		
+		const traceFile = join(base, 'cli-trace-test', 'trace.json');
+		assert.ok(existsSync(traceFile), "trace.json should be created");
+	} finally {
+		if (savedTz !== undefined) process.env.NIGHT_TZ = savedTz;
+		else delete process.env.NIGHT_TZ;
+		if (savedStop !== undefined) process.env.NIGHT_STOP = savedStop;
+		else delete process.env.NIGHT_STOP;
+		if (savedLastJob !== undefined) process.env.NIGHT_LAST_JOB = savedLastJob;
+		else delete process.env.NIGHT_LAST_JOB;
+		if (savedIdle !== undefined) process.env.NIGHTTRACE_IDLE_MS = savedIdle;
+		else delete process.env.NIGHTTRACE_IDLE_MS;
+		if (savedRunsDir !== undefined) process.env.NIGHTTRACE_RUNS_DIR = savedRunsDir;
+		else delete process.env.NIGHTTRACE_RUNS_DIR;
+		if (savedSonar !== undefined) process.env.SONAR_HOST_URL = savedSonar;
+		else delete process.env.SONAR_HOST_URL;
+		if (savedGh !== undefined) process.env.GH_BIN = savedGh;
+		else delete process.env.GH_BIN;
 		cleanup(base);
 	}
 });

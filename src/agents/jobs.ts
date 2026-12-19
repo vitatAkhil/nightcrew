@@ -5,12 +5,23 @@
  * Counts attempts per job, not per step.
  */
 import { tool } from "@future-agi/omega-core";
-import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { CommandSubagentRunner, createShellSubagentProfile, InMemoryTraceSink, LocalSandbox, FileTraceSink } from "@future-agi/omega-core";
+import { writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { appendLog } from "../log.js";
 import { readState, writeState } from "../state.js";
 import { runCommand } from "../run.js";
 import { findTirion, findGit, findNpm, findGh, isForkRemote } from "../tools.js";
+
+/**
+ * Count how many of the given job IDs have a status that is empty, "queued" or "in-progress".
+ */
+export function countWorkJobs(jobs: Record<string, any>, jobIds: string[]): number {
+  return jobIds.filter(jobId => {
+    const job = jobs[jobId];
+    return !job.status || job.status === "queued" || job.status === "in-progress";
+  }).length;
+}
 
 type JobStep = "branch" | "fix" | "test" | "guard" | "push" | "gate";
 
@@ -30,6 +41,7 @@ interface JobState {
     lastSessionId?: string;
     lastTirionMessage?: string;
     testResultsData?: TestResultData[];
+    omegaTirionResults?: OmegaTirionResult[];
 }
 
 interface TestResultData {
@@ -317,7 +329,17 @@ export function buildTirionArgs(opts: {
 }
 
 /**
- * Step 2: Fix — run Tirion to implement the change.
+ * Omega result snapshot for a single Tirion round, saved in the job record.
+ */
+interface OmegaTirionResult {
+    status: string;
+    exitCode: number;
+    durationMs: number;
+    summary: string;
+}
+
+/**
+ * Step 2: Fix — run Tirion to implement the change through Omega's CommandSubagentRunner.
  */
 interface TirionRound {
     round: number;
@@ -330,9 +352,11 @@ async function stepFix(
     nightDir: string,
     target: string,
     jobsDir: string,
-    promptOverride?: string
+    promptOverride?: string,
+    deps?: { trace?: FileTraceSink }
 ): Promise<{ ok: boolean; error?: string; rounds: TirionRound[]; finalMessage?: string }> {
     const rounds: TirionRound[] = [];
+    const omegaResults: OmegaTirionResult[] = [];
     const maxRounds = 4;
     const totalTimeoutMs = 30 * 60 * 1000; // 30 minutes total per job
     const tirionPath = findTirion();
@@ -379,6 +403,9 @@ async function stepFix(
     let currentSessionId: string | undefined = job.lastSessionId;
     const startTime = Date.now();
 
+    // Build Omega sandbox & profile once per round
+    const sandbox = new LocalSandbox({ mode: "local", root: target, inheritEnv: true });
+
     for (let round = 1; round <= maxRounds; round++) {
         // Check total timeout
         if (Date.now() - startTime >= totalTimeoutMs) {
@@ -406,14 +433,39 @@ async function stepFix(
 
         await appendLog("Fixer", `${job.id}: round ${round}`);
 
+        // Build Omega profile for this round
+        const tirionProfile = createShellSubagentProfile({
+            id: `tirion-${job.id}-round-${round}`,
+            name: "Tirion CLI",
+            command: tirionPath,
+            args,
+            timeoutMs: TIMEOUT_TIRION,
+        });
+
         // Retry logic for exit code 75
         let retryCount = 0;
         const maxRetries = 3;
         let exitCode: number | null = null;
 
         while (retryCount <= maxRetries) {
-            const childResult = await runCommand(tirionPath, args, { cwd: target, timeout: TIMEOUT_TIRION });
+            const trace = new InMemoryTraceSink();
+            const roundStart = Date.now();
+            const childResult = await new CommandSubagentRunner().run({
+                task: promptContent,
+                profile: tirionProfile,
+                sandbox,
+                trace,
+                parent: { agentId: "Fixer" },
+            });
             exitCode = childResult.exitCode;
+
+            // Save Omega result
+            omegaResults.push({
+                status: childResult.status,
+                exitCode,
+                durationMs: Date.now() - roundStart,
+                summary: (childResult.stdout || "").trim().slice(0, 200),
+            });
 
             if (exitCode !== 75 || retryCount >= maxRetries) {
                 break;
@@ -451,7 +503,7 @@ async function stepFix(
         }
         // Exit 2 (usage error) cannot be fixed by retrying
         if (exitCode === 2) {
-            return { ok: false, error: `Tirion exit ${exitCode}`, rounds };
+            return { ok: false, error: `Tirion exit ${exitCode} (usage error)`, rounds };
         }
         // Exit 1 (runtime/stream error): if we got a session id, resume from it
         if (exitCode === 1 && currentSessionId) {
@@ -471,6 +523,7 @@ async function stepFix(
 
     // Save last session id for send-back
     job.lastSessionId = currentSessionId;
+    job.omegaTirionResults = omegaResults;
     return { ok: false, error: "max rounds reached", rounds };
 }
 
@@ -784,7 +837,8 @@ async function stepGate(
     guardDetails: string,
     diffStat: string,
     tirionFinalMessage: string,
-    fetchFn?: typeof fetch
+    fetchFn?: typeof fetch,
+    trace?: FileTraceSink
 ): Promise<{ ok: boolean; error?: string; status: string }> {
     const targetRepo = process.env.TARGET_REPO ?? "vitatAkhil/node-schedule";
     const sonarProjectKey = getSonarProjectKey();
@@ -994,12 +1048,15 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                     }
                 }
                 await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
-                return { status: "fork-check-failed" };
+                return { status: "fork-check-failed", jobCount: 0 };
             }
 
             const jobIds = onlyJobId
                 ? Object.keys(jobs).filter((id) => id === onlyJobId)
                 : Object.keys(jobs);
+
+            // Count jobs that are queued or in-progress
+            const jobCount = countWorkJobs(jobs, jobIds);
 
             for (const jobId of jobIds) {
                 const job = jobs[jobId];
@@ -1058,6 +1115,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                     } else if (step === "fix") {
                         const result = await stepFix(job, nightDir, target, jobsDir);
                         jobRecord.rounds = result.rounds;
+                        jobRecord.omegaResults = job.omegaTirionResults;
                         if (!result.ok) {
                             job.status = "gave-up"; jobGaveUp = true;
                             giveUpReason = result.error ?? "fix failed"; break;
@@ -1086,6 +1144,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                                 : "Tests failed";
                             const sendBackPrompt = `Tests failed. Last output:\n${testOutputLines}\nFix the issue and run npm test. When it passes, answer JOB DONE.`;
                             const fixResult = await stepFix(job, nightDir, target, jobsDir, sendBackPrompt);
+                            jobRecord.omegaResults = job.omegaTirionResults;
                             if (!fixResult.ok) {
                                 job.status = "gave-up"; jobGaveUp = true;
                                 giveUpReason = "tests fail"; break;
@@ -1151,6 +1210,9 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                 }
                 jobRecord.status = job.status;
 
+                // Fix: Copy the giveUp reason to jobRecord so it shows in morning report
+                if (job.gaveUpReason) jobRecord.gaveUpReason = job.gaveUpReason;
+
                 await writeFile(`${jobsDir}/${jobId}.job.json`, JSON.stringify(jobRecord, null, 2));
                 await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
                 const gitPath = findGit();
@@ -1163,7 +1225,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
             await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
             await writeFile(`${nightDir}/jobs.json`, JSON.stringify({ processed: Object.keys(jobs).length, jobs }));
             await appendLog("Jobs", "All jobs processed");
-            return { status: "ok" };
+            return { status: "ok", jobCount: jobCount || 0 };
         },
     });
 }

@@ -711,6 +711,8 @@ test("Fixer: kill during fix and resume at fix", { timeout: 120_000 }, async () 
 				GH_BIN: fakeGhPath,
 				SONAR_HOST_URL: "http://127.0.0.1:9",
 				NIGHTTRACE_RETRY_WAIT_MS: "100",
+				NIGHT_STOP: "+25s",
+				NIGHT_LAST_JOB: "+15s",
 			},
 			cwd: ROOT,
 			stdio: "ignore",

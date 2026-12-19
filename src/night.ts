@@ -19,8 +19,10 @@ import {
 	defineWorkflow,
 	inputStep,
 	outputStep,
-	toolStep
+	toolStep,
+	FileOmegaDurableTaskJournalStore
 } from "@future-agi/omega-core";
+import { FileTraceSink } from "@future-agi/omega-core";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { createCheckpointSaver } from "./checkpoint.js";
 import { createScoutTool } from "./agents/scout.js";
@@ -29,7 +31,7 @@ import { createJobsTool } from "./agents/jobs.js";
 import { createReportTool } from "./agents/report.js";
 import { readState, writeState } from "./state.js";
 import { appendLog, toIsoWithTz } from "./log.js";
-import { resolve } from "node:path";
+import { resolve, basename } from "node:path";
 
 // ─── Time helpers ────────────────────────────────────────────────────
 
@@ -163,6 +165,8 @@ interface RoundState {
 	stopTime?: number;
 	/** Last-job time in ms (computed at night start, preserved across resume). */
 	lastJobTime?: number;
+	/** Resume count for checkpoints. */
+	resumeCount?: number;
 }
 
 // ─── Workflow factory (used per round for scout + lead + jobs) ────────
@@ -195,7 +199,7 @@ function createReportWorkflow(): any {
 
 // ─── Runner factory ──────────────────────────────────────────────────
 
-function createRunner(nightDir: string) {
+function createRunner(nightDir: string, runId: string, trace: FileTraceSink) {
 	const tools = new ToolRegistry();
 	tools.register(createScoutTool(nightDir));
 	tools.register(createLeadTool(nightDir));
@@ -204,11 +208,13 @@ function createRunner(nightDir: string) {
 
 	const runtime = new OmegaRuntime({
 		tools,
-		providers: new ProviderRegistry()
+		providers: new ProviderRegistry(),
+		trace
 	});
 
 	return new AgentWorkflowRunner({
 		runtime,
+		journal: { store: new FileOmegaDurableTaskJournalStore(`${nightDir}/journal.jsonl`), runId },
 		onEvent: createCheckpointSaver(nightDir)
 	});
 }
@@ -332,7 +338,8 @@ export async function runNight(nightDir: string, target: string, until?: string)
 	const nightStart = new Date();
 	const stopTime = getStopTime(until, nightStart);
 	const lastJobTime = getLastJobTime(nightStart);
-	const runner = createRunner(nightDir);
+	const trace = new FileTraceSink(`${nightDir}/trace.json`);
+	const nightName = basename(nightDir);
 
 	await appendLog("NightTrace", `Night started: ${toIsoWithTz(new Date())} (stop ${until ?? "07:00"})`);
 
@@ -355,6 +362,13 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			if (loaded.lastJobTime) roundState.lastJobTime = loaded.lastJobTime;
 		}
 		await appendLog("NightTrace", `resumed at round ${roundState.round}, step ${roundState.step}`);
+
+		// Increment resume count and save state
+		if (!roundState.resumeCount) {
+			roundState.resumeCount = 0;
+		}
+		roundState.resumeCount++;
+		saveRoundState(nightDir, roundState);
 	}
 
 	// Use restored times on resume, freshly computed times on new runs
@@ -379,6 +393,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			break;
 		}
 
+		const runner = createRunner(nightDir, `${nightName}-round-${roundState.round}`, trace);
 		roundState.step = "scout";
 		saveRoundState(nightDir, roundState);
 
@@ -450,28 +465,51 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		saveRoundState(nightDir, roundState);
 
 		await appendLog("NightTrace", `round ${roundState.round - 1} done`);
+
 	}
 
-	// ── Idle period: re-check gates and scout every NIGHTTRACE_IDLE_MS ─
+	// ── Idle period: re-check gates each NIGHTTRACE_IDLE_MS ─
 	await appendLog("NightTrace", `Idle period started: ${toIsoWithTz(new Date())}`);
 	while (nowInTz() < effectiveStop) {
 		const remaining = effectiveStop - nowInTz();
 		if (remaining <= 0) break;
 
+		// Re-check PR gates each idle cycle
 		await reCheckGates(nightDir, roundState.round);
-		// Run scout for new issues
-		roundState.step = "idle-scout";
-		saveRoundState(nightDir, roundState);
 		await appendLog("NightTrace", `round ${roundState.round}: idle re-check at ${toIsoWithTz(new Date())}`);
+
+		// If we're still before NIGHT_LAST_JOB, start a new round (fresh Scout/Lead/jobs)
+		if (nowInTz() < effectiveLastJob) {
+			await appendLog("NightTrace", `round ${roundState.round}: starting new round due to idle re-check`);
+			roundState.round++;
+			roundState.step = "scout";
+			saveRoundState(nightDir, roundState);
+
+			// Run the round workflow (scout → lead → jobs) in a new round
+			const runner = createRunner(nightDir, `${nightName}-round-${roundState.round}`, trace);
+			const workflow = createRoundWorkflow();
+			const result = await runner.run(workflow, {
+				input: { target: resolvedTarget, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
+			});
+
+			// Check if the Lead picked new jobs
+			const leadOutput = result?.output as { jobCount?: number } | undefined;
+			const newCount = leadOutput?.jobCount ?? 0;
+			await appendLog("NightTrace", `round ${roundState.round}: idle re-check found ${newCount} new jobs`);
+
+			roundState.roundsCompleted++;
+			saveRoundState(nightDir, roundState);
+		}
 
 		const waitTime = Math.min(getIdleMs(), remaining);
 		if (waitTime <= 0) break;
 		await sleep(waitTime);
 	}
 
-	// ── Write morning report ────────────────────────────────────────
+		// ── Write morning report ────────────────────────────────────────
 	await appendLog("NightTrace", `Writing morning report at ${toIsoWithTz(new Date())}`);
 
+	const runner = createRunner(nightDir, `${nightName}-report`, trace);
 	const reportWorkflow = createReportWorkflow();
 	await runner.run(reportWorkflow, {
 		input: {

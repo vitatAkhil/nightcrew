@@ -14,7 +14,10 @@ import { readState, writeState } from "../state.js";
 interface ScoutState {
 	step: string;
 	target?: string;
+	round?: number;
+	roundState?: { round?: number };
 	scout?: {
+		round?: number;
 		testsDone: boolean;
 		outdatedDone: boolean;
 		sonarDone: boolean;
@@ -54,6 +57,10 @@ interface SonarIssue {
  * - npm test (preferred)
  * - yarn test (fallback)
  */
+export function isNewScoutRound(savedRound: number | undefined, currentRound: number): boolean {
+    return savedRound !== undefined && savedRound !== currentRound;
+}
+
 async function detectTestCommand(target: string): Promise<string[]> {
 	const npmPath = findNpm();
 	if (!npmPath) return ["npm", "test"];
@@ -320,11 +327,30 @@ export function createScoutTool(nightDir: string) {
 				throw new Error("no target in state.json");
 			}
 			const target = state.target;
+			const currentRound = state.roundState?.round ?? 1;
+
+			// If the round has advanced (or first run), reset done flags so Scout
+			// runs fresh.  A resumed night in the same round keeps saved progress.
+			const savedRound = state?.scout?.round;
+			const newRound = isNewScoutRound(savedRound, currentRound);
+			if (newRound) {
+				// Archive old scout.json to rounds/<old round>/scout.json
+				try {
+					const { readFileSync: rfs, mkdirSync: mks, renameSync: rns } = await import("node:fs");
+					const oldScout = rfs(`${nightDir}/scout.json`, "utf8");
+					const archDir = `${nightDir}/rounds/${savedRound ?? 0}`;
+					mks(archDir, { recursive: true });
+					const fs = await import("node:fs/promises");
+					await fs.writeFile(`${archDir}/scout.json`, oldScout);
+				} catch {
+					// no old scout.json or archive failed — continue
+				}
+			}
 
 			const scout: NonNullable<ScoutState["scout"]> = {
-				testsDone: state?.scout?.testsDone ?? false,
-				outdatedDone: state?.scout?.outdatedDone ?? false,
-				sonarDone: state?.scout?.sonarDone ?? false,
+				testsDone: newRound ? false : (state?.scout?.testsDone ?? false),
+				outdatedDone: newRound ? false : (state?.scout?.outdatedDone ?? false),
+				sonarDone: newRound ? false : (state?.scout?.sonarDone ?? false),
 				flakyTests: state?.scout?.flakyTests ?? [],
 				outdatedPackages: state?.scout?.outdatedPackages ?? [],
 				sonarQubeIssues: state?.scout?.sonarQubeIssues ?? [],
@@ -336,7 +362,11 @@ export function createScoutTool(nightDir: string) {
 					...(state ?? {}),
 					step: "scout",
 					target,
-					scout,
+					round: currentRound,
+					scout: {
+						...scout,
+						round: currentRound,
+					},
 				});
 			};
 

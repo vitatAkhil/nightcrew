@@ -359,6 +359,8 @@ export function createLeadTool(nightDir: string) {
 			}
 			const prStates = jobIdsWithPr(prResult.code === 0 ? prResult.stdout : "");
 		const skippedPr = { OPEN: 0, CLOSED: 0, MERGED: 0 } as Record<string, number>;
+		const capped = countWaiting(prStates) >= MAX_WAITING_PRS;
+		let leftForLater = 0;
 
 			// Build candidates from findings
 			const candidates: JobCandidate[] = [];
@@ -382,6 +384,7 @@ export function createLeadTool(nightDir: string) {
 				const id = jobIdForPackage(pkg.name);
 				if (finishedIds.has(id)) continue;
 			if (prStates.has(id)) { skippedPr[prStates.get(id) ?? "OPEN"] = (skippedPr[prStates.get(id) ?? "OPEN"] ?? 0) + 1; continue; }
+			if (capped) { leftForLater++; continue; }
 				candidates.push({
 					id,
 					kind: "package-update",
@@ -401,6 +404,7 @@ export function createLeadTool(nightDir: string) {
 					needsPerson.push({ key: issue.key, file: issue.file, message: issue.message });
 					continue;
 				}
+				if (capped && issue.file?.startsWith("test/")) { leftForLater++; continue; }
 				candidates.push({
 					id,
 					kind: "issue-fix",
@@ -410,7 +414,12 @@ export function createLeadTool(nightDir: string) {
 				});
 			}
 
-				const prSkipTotal = skippedPr.OPEN + skippedPr.CLOSED + skippedPr.MERGED;
+						if (leftForLater > 0) {
+			await appendLog("Lead", `${MAX_WAITING_PRS} NightTrace PRs already wait for a person; left ${leftForLater} job(s) that would also wait for a later night`);
+			writeFileSync(`${nightDir}/left-for-later.json`, JSON.stringify({ waiting: countWaiting(prStates), leftForLater }));
+		}
+
+		const prSkipTotal = skippedPr.OPEN + skippedPr.CLOSED + skippedPr.MERGED;
 		if (prSkipTotal > 0) {
 			await appendLog("Lead", `skipped ${prSkipTotal} job(s) that already have a PR (open ${skippedPr.OPEN}, closed by a person ${skippedPr.CLOSED}, merged ${skippedPr.MERGED})`);
 		}
@@ -560,4 +569,15 @@ export function jobIdsWithPr(prListJson: string): Map<string, string> {
 		// Return empty map on invalid JSON
 		return new Map();
 	}
+}
+
+export const MAX_WAITING_PRS = 10;
+
+/** How many NightTrace PRs are open and waiting for a person. */
+export function countWaiting(prStates: Map<string, string>): number {
+	let n = 0;
+	for (const state of prStates.values()) {
+		if (state === "OPEN") n++;
+	}
+	return n;
 }

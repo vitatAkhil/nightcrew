@@ -644,3 +644,40 @@ test("report: includes 'Needs a person' section when needs-person.json exists", 
     cleanup(base);
   }
 });
+
+test("report: includes 'Left for a later night' section when left-for-later.json exists", async () => {
+  const { base, night } = tmpNight();
+
+  // Create a left-for-later.json file with data
+  writeFileSync(
+    join(night, "left-for-later.json"),
+    JSON.stringify({ waiting: 10, leftForLater: 4 }, null, 2)
+  );
+
+  writeFileSync(join(night, "..", "night-shift.log"), "");
+
+  try {
+    const { createReportTool } = await import("../dist/agents/report.js");
+    const tool = createReportTool(night);
+
+    await tool.execute({
+      target: ".",
+      roundsCompleted: 1,
+      hoursWorked: "0.5"
+    });
+
+    const md = readFileSync(join(night, "morning-report.md"), "utf8");
+    
+    // Check that the "Left for a later night" section is present
+    assert.ok(md.includes("## Left for a later night"), "should contain 'Left for a later night' section");
+    
+    // Check that the left-for-later details are present
+    assert.ok(md.includes("10 PRs already wait for a person"), 
+      "should contain waiting PR count");
+      
+    assert.ok(md.includes("4 more job(s)"), 
+      "should contain leftForLater count");
+  } finally {
+    cleanup(base);
+  }
+});

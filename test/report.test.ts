@@ -270,3 +270,158 @@ test("isForkRemote: refuses node-schedule/node-schedule (upstream)", async () =>
 		"should refuse upstream repo"
 	);
 });
+
+// ---------------------------------------------------------------------------
+// 7. HTML regex safety — normal + pathological 50k-char inputs (S8786)
+// ---------------------------------------------------------------------------
+
+test("report: HTML heading conversion works on normal input", async () => {
+	const { base, night } = tmpNight();
+
+	writeFileSync(
+		join(night, "jobs", "pkg-normal.json"),
+		JSON.stringify({
+			id: "pkg-normal", kind: "package-update",
+			title: "Update normal pkg", status: "merged",
+			prNumber: 1, riskScore: 10
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(html.includes("<h1>"), "HTML should contain h1 tags");
+		assert.ok(html.includes("<h2>"), "HTML should contain h2 tags");
+		assert.ok(html.includes("<li>"), "HTML should contain li tags");
+	} finally {
+		cleanup(base);
+	}
+});
+
+test("report: HTML heading conversion handles 50k char lines under 1s", async () => {
+	const { base, night } = tmpNight();
+
+	// Create a job whose title will produce a very long line
+	const longLine = "A".repeat(50000);
+	writeFileSync(
+		join(night, "jobs", "pkg-long.json"),
+		JSON.stringify({
+			id: "pkg-long", kind: "package-update",
+			title: longLine, status: "gave-up",
+			gaveUpReason: "Test: long line ReDoS check",
+			prNumber: 1, riskScore: 1
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		const start = Date.now();
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+		const elapsed = Date.now() - start;
+
+		assert.ok(elapsed < 1000,
+			`HTML generation took ${elapsed}ms, must be under 1000ms for 50k char input`);
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(html.length > 0, "HTML should be generated");
+	} finally {
+		cleanup(base);
+	}
+});
+
+test("report: HTML list item conversion handles 50k char lines under 1s", async () => {
+	const { base, night } = tmpNight();
+
+	// Create many jobs so list items are generated with long content
+	const longLine = "X".repeat(50000);
+	for (let i = 0; i < 3; i++) {
+		writeFileSync(
+			join(night, "jobs", `pkg-list-${i}.json`),
+			JSON.stringify({
+				id: `pkg-list-${i}`, kind: "package-update",
+				title: longLine, status: "gave-up",
+				gaveUpReason: `Reason ${i}`,
+				prNumber: i + 1, riskScore: 1
+			}, null, 2)
+		);
+	}
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		const start = Date.now();
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+		const elapsed = Date.now() - start;
+
+		assert.ok(elapsed < 1000,
+			`HTML generation took ${elapsed}ms, must be under 1000ms for 50k char list items`);
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(html.length > 0, "HTML should be generated");
+	} finally {
+		cleanup(base);
+	}
+});
+
+test("report: HTML 50k char heading line conversion under 1s", async () => {
+	const { base, night } = tmpNight();
+
+	// Seed a state that generates headings in the markdown report
+	const longLine = "H".repeat(50000);
+	writeFileSync(
+		join(night, "jobs", "pkg-heading.json"),
+		JSON.stringify({
+			id: "pkg-heading", kind: "package-update",
+			title: longLine, status: "merged",
+			prNumber: 1, riskScore: 1
+		}, null, 2)
+	);
+
+	writeFileSync(join(night, "..", "night-shift.log"), "");
+
+	try {
+		const { createReportTool } = await import("../dist/agents/report.js");
+		const tool = createReportTool(night);
+
+		const start = Date.now();
+		await tool.execute({
+			target: ".",
+			roundsCompleted: 1,
+			hoursWorked: "0.5"
+		});
+		const elapsed = Date.now() - start;
+
+		assert.ok(elapsed < 1000,
+			`HTML generation took ${elapsed}ms, must be under 1000ms for 50k char heading`);
+
+		const html = readFileSync(join(night, "morning-report.html"), "utf8");
+		assert.ok(html.length > 0, "HTML should be generated");
+	} finally {
+		cleanup(base);
+	}
+});

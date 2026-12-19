@@ -236,10 +236,22 @@ function buildHtml(
 	const gaveUp = jobs.filter((j) => j.status === "gave-up").length;
 
 	// Convert markdown links to HTML links
-	const htmlBody = md
-		.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>')
-		.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>')
-		.replace(/^- (.+)$/gm, '<li>$1</li>')
+	const lines = md.split('\n');
+	const processed = lines.map((line) => {
+		// h2 before h1 to avoid double-match on ## lines
+		if (line.startsWith('## ')) {
+			return '<h2>' + line.slice(3) + '</h2>';
+		}
+		if (line.startsWith('# ') && !line.startsWith('##')) {
+			return '<h1>' + line.slice(2) + '</h1>';
+		}
+		if (line.startsWith('- ')) {
+			return '<li>' + line.slice(2) + '</li>';
+		}
+		return line;
+	});
+	const htmlBody = processed
+		.join('\n')
 		.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>')
 		.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
 		.replace(/\n\n/g, '</p><p>')

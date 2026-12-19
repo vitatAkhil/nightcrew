@@ -54,8 +54,8 @@ export function nextTimeInTz(hhmm: string, tz: string, from: Date): number {
 		let candidate = new Date(base);
 		for (let i = 0; i < 1440; i++) {
 			const parts = fmt.formatToParts(candidate);
-			const curH = parseInt(parts.find(p => p.type === "hour")?.value ?? "0", 10);
-			const curM = parseInt(parts.find(p => p.type === "minute")?.value ?? "0", 10);
+			const curH = Number.parseInt(parts.find(p => p.type === "hour")?.value ?? "0", 10);
+			const curM = Number.parseInt(parts.find(p => p.type === "minute")?.value ?? "0", 10);
 			if (curH === h && curM === m) {
 				if (candidate.getTime() > from.getTime())
 					return candidate.getTime();

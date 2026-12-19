@@ -5,7 +5,7 @@
  * Counts attempts per job, not per step.
  */
 import { tool } from "@future-agi/omega-core";
-import { CommandSubagentRunner, createShellSubagentProfile, InMemoryTraceSink, LocalSandbox } from "@future-agi/omega-core";
+import { CommandSubagentRunner, createShellSubagentProfile, InMemoryTraceSink, LocalSandbox, FileTraceSink } from "@future-agi/omega-core";
 import { writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { appendLog } from "../log.js";
@@ -352,7 +352,8 @@ async function stepFix(
     nightDir: string,
     target: string,
     jobsDir: string,
-    promptOverride?: string
+    promptOverride?: string,
+    deps?: { trace?: FileTraceSink }
 ): Promise<{ ok: boolean; error?: string; rounds: TirionRound[]; finalMessage?: string }> {
     const rounds: TirionRound[] = [];
     const omegaResults: OmegaTirionResult[] = [];
@@ -836,7 +837,8 @@ async function stepGate(
     guardDetails: string,
     diffStat: string,
     tirionFinalMessage: string,
-    fetchFn?: typeof fetch
+    fetchFn?: typeof fetch,
+    trace?: FileTraceSink
 ): Promise<{ ok: boolean; error?: string; status: string }> {
     const targetRepo = process.env.TARGET_REPO ?? "vitatAkhil/node-schedule";
     const sonarProjectKey = getSonarProjectKey();

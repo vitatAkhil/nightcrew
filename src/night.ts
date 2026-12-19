@@ -19,8 +19,10 @@ import {
 	defineWorkflow,
 	inputStep,
 	outputStep,
-	toolStep
+	toolStep,
+	FileOmegaDurableTaskJournalStore
 } from "@future-agi/omega-core";
+import { FileTraceSink } from "@future-agi/omega-core";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { createCheckpointSaver } from "./checkpoint.js";
 import { createScoutTool } from "./agents/scout.js";
@@ -29,7 +31,7 @@ import { createJobsTool } from "./agents/jobs.js";
 import { createReportTool } from "./agents/report.js";
 import { readState, writeState } from "./state.js";
 import { appendLog, toIsoWithTz } from "./log.js";
-import { resolve } from "node:path";
+import { resolve, basename } from "node:path";
 
 // ─── Time helpers ────────────────────────────────────────────────────
 
@@ -195,7 +197,7 @@ function createReportWorkflow(): any {
 
 // ─── Runner factory ──────────────────────────────────────────────────
 
-function createRunner(nightDir: string) {
+function createRunner(nightDir: string, runId: string, trace: FileTraceSink) {
 	const tools = new ToolRegistry();
 	tools.register(createScoutTool(nightDir));
 	tools.register(createLeadTool(nightDir));
@@ -204,11 +206,13 @@ function createRunner(nightDir: string) {
 
 	const runtime = new OmegaRuntime({
 		tools,
-		providers: new ProviderRegistry()
+		providers: new ProviderRegistry(),
+		trace
 	});
 
 	return new AgentWorkflowRunner({
 		runtime,
+		journal: { store: new FileOmegaDurableTaskJournalStore(`${nightDir}/journal.jsonl`), runId },
 		onEvent: createCheckpointSaver(nightDir)
 	});
 }
@@ -332,7 +336,8 @@ export async function runNight(nightDir: string, target: string, until?: string)
 	const nightStart = new Date();
 	const stopTime = getStopTime(until, nightStart);
 	const lastJobTime = getLastJobTime(nightStart);
-	const runner = createRunner(nightDir);
+	const trace = new FileTraceSink(`${nightDir}/trace.json`);
+	const nightName = basename(nightDir);
 
 	await appendLog("NightTrace", `Night started: ${toIsoWithTz(new Date())} (stop ${until ?? "07:00"})`);
 
@@ -379,6 +384,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			break;
 		}
 
+		const runner = createRunner(nightDir, `${nightName}-round-${roundState.round}`, trace);
 		roundState.step = "scout";
 		saveRoundState(nightDir, roundState);
 
@@ -470,6 +476,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			saveRoundState(nightDir, roundState);
 
 			// Run the round workflow (scout → lead → jobs) in a new round
+			const runner = createRunner(nightDir, `${nightName}-round-${roundState.round}`, trace);
 			const workflow = createRoundWorkflow();
 			const result = await runner.run(workflow, {
 				input: { target: resolvedTarget, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
@@ -486,9 +493,10 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		await sleep(waitTime);
 	}
 
-	// ── Write morning report ────────────────────────────────────────
+		// ── Write morning report ────────────────────────────────────────
 	await appendLog("NightTrace", `Writing morning report at ${toIsoWithTz(new Date())}`);
 
+	const runner = createRunner(nightDir, `${nightName}-report`, trace);
 	const reportWorkflow = createReportWorkflow();
 	await runner.run(reportWorkflow, {
 		input: {

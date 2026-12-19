@@ -265,12 +265,12 @@ function buildMarkdown(
 		lines.push(``);
 	}
 
-	// Already fixed
+	// No change made
 	if (alreadyFixed.length > 0) {
-		lines.push(`## Already fixed`);
+		lines.push(`## No change made`);
 		lines.push(``);
 		for (const j of alreadyFixed) {
-			lines.push(`- ${j.title ?? j.id}: issue was solved by another job`);
+			lines.push(`- ${j.title ?? j.id}: Tirion made no change; the SonarQube issue stays open`);
 		}
 		lines.push(``);
 	}

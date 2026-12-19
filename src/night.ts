@@ -373,7 +373,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 
 	// Use restored times on resume, freshly computed times on new runs
 	const effectiveStop = roundState.stopTime ?? stopTime;
-	const effectiveLastJob = roundState.lastJobTime ?? lastJobTime;
+	const effectiveLastJob = Math.min(roundState.lastJobTime ?? lastJobTime, effectiveStop);
 	// Persist computed boundaries and the target path so the Scout and jobs tools
 	// always read the correct target from state.json instead of falling back.
 	roundState.stopTime = effectiveStop;
@@ -501,7 +501,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			saveRoundState(nightDir, roundState);
 		}
 
-		const waitTime = Math.min(getIdleMs(), remaining);
+		const waitTime = Math.min(getIdleMs(), effectiveStop - nowInTz());
 		if (waitTime <= 0) break;
 		await sleep(waitTime);
 	}

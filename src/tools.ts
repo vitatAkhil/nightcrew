@@ -54,10 +54,18 @@ export function findGh(): string | undefined {
 }
 
 /** Check whether a remote URL points to a fork (vitatAkhil/*). */
+export const ALLOWED_FORKS = ["vitatAkhil/node-schedule", "vitatAkhil/express"];
+
 export function isForkRemote(url: string): boolean {
-  return url === "vitatAkhil/node-schedule" ||
-    url === "vitatAkhil/node-schedule.git" ||
-    url === "git@github.com:vitatAkhil/node-schedule" ||
-    url === "git@github.com:vitatAkhil/node-schedule.git" ||
-    url.startsWith("https://github.com/vitatAkhil/node-schedule");
+  for (const fork of ALLOWED_FORKS) {
+    if (url === fork ||
+        url === fork + ".git" ||
+        url === "git@github.com:" + fork ||
+        url === "git@github.com:" + fork + ".git" ||
+        url === "https://github.com/" + fork ||
+        url === "https://github.com/" + fork + ".git") {
+      return true;
+    }
+  }
+  return false;
 }

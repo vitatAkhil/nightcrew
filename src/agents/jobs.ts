@@ -7,9 +7,10 @@
 import { tool } from "@future-agi/omega-core";
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
-import { spawn } from "node:child_process";
 import { appendLog } from "../log.js";
 import { readState, writeState } from "../state.js";
+import { runCommand } from "../run.js";
+import { findTirion, findGit, findNpm, findGh } from "../tools.js";
 
 type JobStep = "branch" | "fix" | "test" | "guard" | "push" | "gate";
 
@@ -26,6 +27,15 @@ interface JobState {
     prNumber?: number;
     prUrl?: string;
     guardDetails?: string;
+    lastSessionId?: string;
+    lastTirionMessage?: string;
+    testResultsData?: TestResultData[];
+}
+
+interface TestResultData {
+    run: number;
+    passed: boolean;
+    output: string;
 }
 
 interface NightState {
@@ -42,71 +52,13 @@ const TIMEOUT_GIT      = 2 * 60 * 1000;   // 2 minutes
 const TIMEOUT_NPM      = 10 * 60 * 1000;  // 10 minutes
 const TIMEOUT_TIRION   = 30 * 60 * 1000;  // 30 minutes per job total
 
-/**
- * Run a command and return { code, signal, stdout, stderr }.
- * Always passes args as a list — never through a shell — so job titles
- * and commit messages containing ( ), " or other shell metacharacters
- * are handled safely. Tirion is spawned via node:child_process spawn,
- * not Omega's CommandSubagentRunner, because we need direct control over
- * the process (timeout, SIGKILL, exit-code inspection, and retry on 75)
- * that CommandSubagentRunner does not expose.
- */
-function runCommand(
-    cwd: string,
-    command: string,
-    args: string[],
-    timeoutMs = 30_000
-): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string }> {
-    return new Promise((resolve) => {
-        const child = spawn(command, args, { cwd });
-        let stdout = "";
-        let stderr = "";
-        let resolved = false;
-        child.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
-        child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
-        // Handle spawn errors (e.g. ENOENT when program is missing)
-        child.on("error", (err) => {
-            if (!resolved) {
-                resolved = true;
-                clearTimeout(timer);
-                resolve({ code: 127, signal: null, stdout, stderr: err.message });
-            }
-        });
-        const timer = setTimeout(() => {
-            if (!resolved) {
-                resolved = true;
-                child.kill("SIGKILL");
-                resolve({ code: 124, signal: null, stdout, stderr });
-            }
-        }, timeoutMs);
-        child.on("close", (code, signal) => {
-            if (!resolved) {
-                resolved = true;
-                clearTimeout(timer);
-                resolve({ code, signal, stdout, stderr });
-            }
-        });
-    });
+/** Get gate wait settings from env. */
+function getGateMaxMs(): number {
+    return Number.parseInt(process.env.NIGHTTRACE_GATE_MAX_MS ?? "900000", 10);
 }
 
-/** Get the tirion binary name from TIRION_BIN env (default "tirion"). */
-function getTirionBin(): string {
-    return process.env.TIRION_BIN ?? "tirion";
-}
-
-/** Get the gh binary name from GH_BIN env (default "gh"). Tests set GH_BIN to a fake script. */
-function getGhBin(): string {
-    return process.env.GH_BIN ?? "gh";
-}
-
-/** Get the model provider from env. */
-function getModelProvider(): string {
-    return process.env.MODEL_PROVIDER ?? "ollama";
-}
-
-/** Get the model name from env. */
-function getModelName(): string {
-    return process.env.MODEL_NAME ?? "qwen3.6:27b";
+function getGatePollMs(): number {
+    return Number.parseInt(process.env.NIGHTTRACE_GATE_POLL_MS ?? "30000", 10);
 }
 
 /** Get the retry wait in ms from env (default 60000 = 60s). */
@@ -127,6 +79,16 @@ function getSonarProjectKey(): string {
 /** Get the SonarQube token if set. */
 function getSonarToken(): string | undefined {
     return process.env.SONAR_TOKEN;
+}
+
+/** Get the model provider from env. */
+function getModelProvider(): string {
+    return process.env.MODEL_PROVIDER ?? "ollama";
+}
+
+/** Get the model name from env. */
+function getModelName(): string {
+    return process.env.MODEL_NAME ?? "qwen3.6:27b";
 }
 
 /** Sleep for ms milliseconds. */
@@ -187,8 +149,12 @@ async function runGh(
     args: string[],
     timeoutMs = 30_000
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-    const result = await runCommand(cwd, getGhBin(), args, timeoutMs);
-    return { code: result.code ?? -1, stdout: result.stdout, stderr: result.stderr };
+    const ghPath = findGh();
+    if (!ghPath) {
+        return { code: 127, stdout: "", stderr: "gh binary not found" };
+    }
+    const result = await runCommand(ghPath, args, { cwd, timeout: timeoutMs });
+    return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
 }
 
 /** Read the job card JSON from disk. */
@@ -203,24 +169,16 @@ function readJobCard(nightDir: string, jobId: string): Record<string, unknown> {
 
 /**
  * Poll the SonarQube quality gate for a pull request.
- * Returns { status: "OK" | "ERROR" | "NOT_READY"; details?: string }.
- * Tests can override by setting SONAR_GATE_RESPONSE env.
+ * Returns { status: "OK" | "ERROR" | "NOT_READY"; details?: string; notFound?: boolean }.
+ * Accepts a fetchFn parameter for testability (default: global fetch).
  */
 export async function pollSonarGate(
     sonarProjectKey: string,
     prNumber: number,
-    maxWaitMs = 15 * 60 * 1000
-): Promise<{ status: "OK" | "ERROR" | "NOT_READY"; details?: string }> {
-    // Check for test override
-    const testOverride = process.env.SONAR_GATE_RESPONSE;
-    if (testOverride) {
-        const parsed = JSON.parse(testOverride);
-        return {
-            status: parsed.status ?? "OK",
-            details: parsed.details,
-        };
-    }
-
+    maxWaitMs?: number,
+    fetchFn?: typeof fetch
+): Promise<{ status: "OK" | "ERROR" | "NOT_READY"; details?: string; notFound?: boolean }> {
+    const f = fetchFn ?? fetch;
     const url = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${sonarProjectKey}&pullRequest=${prNumber}`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
@@ -228,10 +186,14 @@ export async function pollSonarGate(
         headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const endTime = Date.now() + maxWaitMs;
+    const effectiveMax = maxWaitMs ?? getGateMaxMs();
+    const pollInterval = getGatePollMs();
+    const endTime = Date.now() + effectiveMax;
+    let notFoundCount = 0;
+
     while (Date.now() < endTime) {
         try {
-            const resp = await fetch(url, { headers });
+            const resp = await f(url, { headers });
             const body = await resp.json() as any;
             const gateStatus = body.projectStatus?.status;
             if (gateStatus === "OK") {
@@ -242,29 +204,33 @@ export async function pollSonarGate(
                 ) || [];
                 return { status: "ERROR", details: conditions.join("; ") };
             }
-            // NOT_BLOCKED or unknown = not ready yet
-            await sleep(30_000);
+            // If no projectStatus at all, PR may not be analysed
+            if (!body.projectStatus) {
+                notFoundCount++;
+            }
+            await sleep(pollInterval);
         } catch {
-            await sleep(30_000);
+            notFoundCount++;
+            await sleep(pollInterval);
         }
+    }
+
+    if (notFoundCount > 0) {
+        return { status: "NOT_READY", notFound: true };
     }
     return { status: "NOT_READY" };
 }
 
 /**
  * Fetch new SonarQube issues on a pull request.
- * Tests can override by setting SONAR_ISSUES_RESPONSE env.
+ * Accepts a fetchFn parameter for testability (default: global fetch).
  */
 export async function fetchSonarIssues(
     sonarProjectKey: string,
-    prNumber: number
+    prNumber: number,
+    fetchFn?: typeof fetch
 ): Promise<string[]> {
-    const testOverride = process.env.SONAR_ISSUES_RESPONSE;
-    if (testOverride) {
-        const parsed = JSON.parse(testOverride);
-        return parsed.issues ?? [];
-    }
-
+    const f = fetchFn ?? fetch;
     const url = `https://sonarcloud.io/api/issues/search?componentKeys=${sonarProjectKey}&pullRequest=${prNumber}&resolved=false`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
@@ -273,7 +239,7 @@ export async function fetchSonarIssues(
     }
 
     try {
-        const resp = await fetch(url, { headers });
+        const resp = await f(url, { headers });
         const body = await resp.json() as any;
         return (body.issues || []).map((i: any) => `${i.message} (${i.rule})`);
     } catch {
@@ -288,21 +254,24 @@ async function stepBranch(
     target: string,
     job: JobState
 ): Promise<{ ok: boolean; error?: string }> {
+    const gitPath = findGit();
+    if (!gitPath) return { ok: false, error: "git binary not found" };
+
     // Check if target is clean
-    const statusResult = await runCommand(target, "git", ["status", "--porcelain"], TIMEOUT_GIT);
+    const statusResult = await runCommand(gitPath, ["status", "--porcelain"], { cwd: target, timeout: TIMEOUT_GIT });
     if (statusResult.stdout.trim().length > 0) {
         return { ok: false, error: "target not clean" };
     }
 
     // Checkout master
-    await runCommand(target, "git", ["checkout", "master"], TIMEOUT_GIT);
+    await runCommand(gitPath, ["checkout", "master"], { cwd: target, timeout: TIMEOUT_GIT });
     // Pull latest
-    const pullResult = await runCommand(target, "git", ["pull", "--ff-only", "origin", "master"], TIMEOUT_GIT);
-    if (pullResult.code !== 0) {
+    const pullResult = await runCommand(gitPath, ["pull", "--ff-only", "origin", "master"], { cwd: target, timeout: TIMEOUT_GIT });
+    if (pullResult.exitCode !== 0) {
         return { ok: false, error: `git pull failed: ${pullResult.stderr.trim()}` };
     }
     // Create branch
-    await runCommand(target, "git", ["checkout", "-B", `nighttrace/${job.id}`], TIMEOUT_GIT);
+    await runCommand(gitPath, ["checkout", "-B", `nighttrace/${job.id}`], { cwd: target, timeout: TIMEOUT_GIT });
     return { ok: true };
 }
 
@@ -319,26 +288,31 @@ async function stepFix(
     job: JobState,
     nightDir: string,
     target: string,
-    jobsDir: string
+    jobsDir: string,
+    promptOverride?: string
 ): Promise<{ ok: boolean; error?: string; rounds: TirionRound[]; finalMessage?: string }> {
     const rounds: TirionRound[] = [];
     const maxRounds = 4;
     const totalTimeoutMs = 30 * 60 * 1000; // 30 minutes total per job
-    const tirionBin = getTirionBin();
+    const tirionPath = findTirion();
+    if (!tirionPath) {
+        return { ok: false, error: "tirion binary not found", rounds };
+    }
     const modelProvider = getModelProvider();
     const modelName = getModelName();
 
     // Ensure node_modules exists
-    if (existsSync(`${target}/package.json`) && !hasNodeModules(target)) {
+    const npmPath = findNpm();
+    if (existsSync(`${target}/package.json`) && !hasNodeModules(target) && npmPath) {
         await appendLog("Fixer", `${job.id}: running npm install`);
-        const npmResult = await runCommand(target, "npm", ["install"], TIMEOUT_NPM);
-        if (npmResult.code !== 0) {
+        const npmResult = await runCommand(npmPath, ["install"], { cwd: target, timeout: TIMEOUT_NPM });
+        if (npmResult.exitCode !== 0) {
             await appendLog("Fixer", `${job.id}: npm install failed, continuing`);
         }
     }
 
     // For package jobs, install the new version
-    if (job.kind === "package-update") {
+    if (job.kind === "package-update" && npmPath) {
         try {
             const cardPath = `${jobsDir}/${job.id}.json`;
             const cardContent = JSON.parse(readFileSync(cardPath, "utf8"));
@@ -346,8 +320,8 @@ async function stepFix(
             const version = cardContent.version as string | undefined;
             if (pkg && version) {
                 await appendLog("Fixer", `${job.id}: installing ${pkg}@${version}`);
-                const npmResult = await runCommand(target, "npm", ["install", `${pkg}@${version}`], TIMEOUT_NPM);
-                if (npmResult.code !== 0) {
+                const npmResult = await runCommand(npmPath, ["install", `${pkg}@${version}`], { cwd: target, timeout: TIMEOUT_NPM });
+                if (npmResult.exitCode !== 0) {
                     return { ok: false, error: "gave-up: npm install failed", rounds };
                 }
             }
@@ -356,12 +330,12 @@ async function stepFix(
         }
     }
 
-    // Write the prompt file
+    // Write the prompt file (or use override)
     const promptPath = `${nightDir}/jobs/${job.id}.prompt.txt`;
-    const promptContent = buildTirionPrompt(job.id, nightDir, target);
+    const promptContent = promptOverride ?? buildTirionPrompt(job.id, nightDir, target);
     await writeFile(promptPath, promptContent);
 
-    let currentSessionId: string | undefined;
+    let currentSessionId: string | undefined = job.lastSessionId;
     const startTime = Date.now();
 
     for (let round = 1; round <= maxRounds; round++) {
@@ -387,12 +361,16 @@ async function stepFix(
         ];
 
         // If we have a session id from a previous round, resume it
-        if (currentSessionId && round > 1) {
+        if (currentSessionId) {
             args.splice(1, 0, "--resume", currentSessionId);
             // Override prompt for resume
             const resumeIdx = args.indexOf("--prompt");
             if (resumeIdx >= 0) {
-                args[resumeIdx + 1] = "Continue with the job now, using tools. When it is finished and npm test passes, answer JOB DONE.";
+                if (promptOverride) {
+                    args[resumeIdx + 1] = promptOverride;
+                } else {
+                    args[resumeIdx + 1] = "Continue with the job now, using tools. When it is finished and npm test passes, answer JOB DONE.";
+                }
             }
         }
 
@@ -404,9 +382,8 @@ async function stepFix(
         let exitCode: number | null = null;
 
         while (retryCount <= maxRetries) {
-            // Pass arguments as a list, never through a shell
-            const childResult = await runCommand(target, tirionBin, args, TIMEOUT_TIRION);
-            exitCode = childResult.code ?? -1;
+            const childResult = await runCommand(tirionPath, args, { cwd: target, timeout: TIMEOUT_TIRION });
+            exitCode = childResult.exitCode;
 
             if (exitCode !== 75 || retryCount >= maxRetries) {
                 break;
@@ -447,6 +424,8 @@ async function stepFix(
         }
     }
 
+    // Save last session id for send-back
+    job.lastSessionId = currentSessionId;
     return { ok: false, error: "max rounds reached", rounds };
 }
 
@@ -465,6 +444,7 @@ async function stepTest(
     nightDir: string
 ): Promise<{ ok: boolean; testResults: TestResult[] }> {
     const testResults: TestResult[] = [];
+    const npmPath = findNpm();
 
     // Skip npm test when there's no package.json
     if (!existsSync(`${target}/package.json`)) {
@@ -472,9 +452,13 @@ async function stepTest(
         return { ok: true, testResults };
     }
 
+    if (!npmPath) {
+        return { ok: false, testResults };
+    }
+
     for (let run = 1; run <= 3; run++) {
-        const result = await runCommand(target, "npm", ["test"], TIMEOUT_NPM);
-        const passed = result.code === 0;
+        const result = await runCommand(npmPath, ["test"], { cwd: target, timeout: TIMEOUT_NPM });
+        const passed = result.exitCode === 0;
         testResults.push({
             run,
             passed,
@@ -498,10 +482,13 @@ async function stepGuard(
     job: JobState,
     card: Record<string, unknown>
 ): Promise<{ ok: boolean; details?: string }> {
+    const gitPath = findGit();
+    if (!gitPath) return { ok: false, details: "git binary not found" };
+
     const diffResult = await runCommand(
-        target, "git", ["diff", "master...HEAD", "--name-status"], TIMEOUT_GIT
+        gitPath, ["diff", "master...HEAD", "--name-status"], { cwd: target, timeout: TIMEOUT_GIT }
     );
-    if (diffResult.code !== 0) {
+    if (diffResult.exitCode !== 0) {
         return { ok: false, details: `guard: diff failed: ${diffResult.stderr}` };
     }
 
@@ -509,8 +496,11 @@ async function stepGuard(
     interface DiffEntry { status: string; path: string }
     const entries: DiffEntry[] = [];
     for (const line of lines) {
-        const m = line.match(/^(A|D|M|C|R|U)\t+(.+)$/);
-        if (m) entries.push({ status: m[1], path: m[2] });
+        // S8786 fix: split on first tab instead of regex
+        const tabIdx = line.indexOf("\t");
+        if (tabIdx > 0) {
+            entries.push({ status: line.slice(0, tabIdx), path: line.slice(tabIdx + 1) });
+        }
     }
 
     const cardFiles = (Array.isArray(card.files) ? card.files : []) as string[];
@@ -525,18 +515,20 @@ async function stepGuard(
     // b. Count test cases on job branch vs master
     if (entries.some(e => e.path.startsWith("test/"))) {
         const jobCountResult = await runCommand(
-            target, "sh", ["-c", "grep -r -c 'test(\\|t\\.test(' test/ 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}'"], TIMEOUT_GIT
+            "sh", ["-c", "grep -r -c 'test(\\|t\\.test(' test/ 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}'"],
+            { cwd: target, timeout: TIMEOUT_GIT }
         );
         const jobCount = Number.parseInt(jobCountResult.stdout.trim(), 10) || 0;
 
-        await runCommand(target, "git", ["stash", "--include-untracked"], TIMEOUT_GIT);
-        await runCommand(target, "git", ["checkout", "master"], TIMEOUT_GIT);
+        await runCommand(gitPath, ["stash", "--include-untracked"], { cwd: target, timeout: TIMEOUT_GIT });
+        await runCommand(gitPath, ["checkout", "master"], { cwd: target, timeout: TIMEOUT_GIT });
         const masterCountResult = await runCommand(
-            target, "sh", ["-c", "grep -r -c 'test(\\|t\\.test(' test/ 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}'"], TIMEOUT_GIT
+            "sh", ["-c", "grep -r -c 'test(\\|t\\.test(' test/ 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}'"],
+            { cwd: target, timeout: TIMEOUT_GIT }
         );
         const masterCount = Number.parseInt(masterCountResult.stdout.trim(), 10) || 0;
-        await runCommand(target, "git", ["checkout", "-"], TIMEOUT_GIT);
-        await runCommand(target, "git", ["stash", "pop"], TIMEOUT_GIT);
+        await runCommand(gitPath, ["checkout", "-"], { cwd: target, timeout: TIMEOUT_GIT });
+        await runCommand(gitPath, ["stash", "pop"], { cwd: target, timeout: TIMEOUT_GIT });
 
         if (jobCount < masterCount) {
             reasons.push(`fewer test cases: ${jobCount} vs ${masterCount} on master`);
@@ -545,7 +537,7 @@ async function stepGuard(
 
     // c. Check for .skip( or .only( added
     for (const p of entries.filter(e => e.status === "M").map(e => e.path)) {
-        const diff = await runCommand(target, "git", ["diff", "master...HEAD", p], TIMEOUT_GIT);
+        const diff = await runCommand(gitPath, ["diff", "master...HEAD", p], { cwd: target, timeout: TIMEOUT_GIT });
         if (/\+[^+]*\.skip\(|\+[^+]*\.only\(/.test(diff.stdout)) {
             reasons.push(`.skip( or .only( added in ${p}`);
         }
@@ -553,7 +545,7 @@ async function stepGuard(
 
     // d. Check for package.json scripts or .github/ changed
     if (entries.some(e => e.path === "package.json")) {
-        const pkgDiff = await runCommand(target, "git", ["diff", "master...HEAD", "package.json"], TIMEOUT_GIT);
+        const pkgDiff = await runCommand(gitPath, ["diff", "master...HEAD", "package.json"], { cwd: target, timeout: TIMEOUT_GIT });
         if (/"scripts"/.test(pkgDiff.stdout)) {
             reasons.push(`package.json "scripts" changed`);
         }
@@ -577,8 +569,23 @@ async function stepGuard(
     return { ok: true, details: "all checks passed" };
 }
 
-/** Build the PR body text. */
-function buildPrBody(job: JobState, card: Record<string, unknown>): string {
+/** Build the PR body text from real data. */
+function buildPrBody(
+    job: JobState,
+    card: Record<string, unknown>,
+    testResults: TestResult[],
+    guardDetails: string,
+    diffStat: string,
+    tirionFinalMessage: string
+): string {
+    const testSummary = testResults.length > 0
+        ? testResults.map(tr => `Run ${tr.run}: ${tr.passed ? "passed" : "failed"}`).join("\n")
+        : "(no tests)";
+
+    const tirionTail = tirionFinalMessage.length > 800
+        ? "..." + tirionFinalMessage.slice(-800)
+        : tirionFinalMessage;
+
     return [
         `## NightTrace Job: ${job.id}`,
         ``,
@@ -588,12 +595,24 @@ function buildPrBody(job: JobState, card: Record<string, unknown>): string {
         ``,
         card.instructions ? `### What was picked\n${card.instructions}` : "",
         ``,
-        `### Guard result\nAll checks passed.`,
+        `### Changes`,
+        `\`\`\``,
+        diffStat || "(no diff stat)",
+        `\`\`\``,
         ``,
-        `### Test results\nAll 3 test runs passed.`,
+        `### Guard result`,
+        guardDetails || "unknown",
+        ``,
+        `### Test results`,
+        testSummary,
+        ``,
+        `### Tirion final message`,
+        `\`\`\``,
+        tirionTail || "(no message)",
+        `\`\`\``,
         ``,
         `---\n*Created by NightTrace automation*`,
-    ].filter(Boolean).join("\n");
+    ].join("\n");
 }
 
 /**
@@ -603,12 +622,20 @@ async function stepPush(
     target: string,
     job: JobState,
     nightDir: string,
-    card: Record<string, unknown>
+    card: Record<string, unknown>,
+    testResults: TestResult[],
+    guardDetails: string,
+    diffStat: string,
+    tirionFinalMessage: string
 ): Promise<{ ok: boolean; error?: string; prNumber?: number; prUrl?: string }> {
+    const gitPath = findGit();
+    if (!gitPath) return { ok: false, error: "git binary not found" };
+
     const pushResult = await runCommand(
-        target, "git", ["push", "--force-with-lease", "origin", `nighttrace/${job.id}`], TIMEOUT_GIT
+        gitPath, ["push", "--force-with-lease", "origin", `nighttrace/${job.id}`],
+        { cwd: target, timeout: TIMEOUT_GIT }
     );
-    if (pushResult.code !== 0) {
+    if (pushResult.exitCode !== 0) {
         return { ok: false, error: `push failed: ${pushResult.stderr.trim()}` };
     }
 
@@ -630,7 +657,7 @@ async function stepPush(
 
     // Create draft PR
     const bodyFile = `${nightDir}/jobs/${job.id}.pr-body.txt`;
-    await writeFile(bodyFile, buildPrBody(job, card));
+    await writeFile(bodyFile, buildPrBody(job, card, testResults, guardDetails, diffStat, tirionFinalMessage));
 
     const prCreateResult = await runGh(
         target, [
@@ -660,13 +687,58 @@ async function stepPush(
 }
 
 /**
+ * Wait until the PR in SonarCloud shows the expected commit sha.
+ * Polls the project_pull_requests/list API until the PR entry has
+ * commit.sha equal to expectedSha, or the max wait expires.
+ * Returns true when the sha is found (gate may now be read), false on timeout.
+ */
+async function waitForNewCommit(
+    sonarProjectKey: string,
+    prNumber: number,
+    expectedSha: string,
+    maxWaitMs: number,
+    pollMs: number,
+    fetchFn: typeof fetch
+): Promise<boolean> {
+    const url = `https://sonarcloud.io/api/project_pull_requests/list?project=${sonarProjectKey}`;
+    const headers: Record<string, string> = { "Accept": "application/json" };
+    const token = getSonarToken();
+    if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const endTime = Date.now() + maxWaitMs;
+    while (Date.now() < endTime) {
+        try {
+            const resp = await fetchFn(url, { headers });
+            const body = await resp.json() as any;
+            const prs = body.pullRequests || [];
+            for (const pr of prs) {
+                if (Number(pr.key) === prNumber && pr.commit?.sha === expectedSha) {
+                    return true;
+                }
+            }
+        } catch {
+            // network error, keep polling
+        }
+        await sleep(pollMs);
+    }
+    return false;
+}
+
+/**
  * Step 6 (gate): poll SonarQube quality gate and apply merge rule.
  */
 async function stepGate(
     target: string,
     job: JobState,
     nightDir: string,
-    card: Record<string, unknown>
+    card: Record<string, unknown>,
+    testResults: TestResult[],
+    guardDetails: string,
+    diffStat: string,
+    tirionFinalMessage: string,
+    fetchFn?: typeof fetch
 ): Promise<{ ok: boolean; error?: string; status: string }> {
     const targetRepo = process.env.TARGET_REPO ?? "vitatAkhil/node-schedule";
     const sonarProjectKey = getSonarProjectKey();
@@ -675,12 +747,34 @@ async function stepGate(
         return { ok: false, error: "no PR number", status: "failed" };
     }
 
+    // Get the pushed commit sha so we wait for the right analysis
+    const gitPath = findGit();
+    let pushedSha = "";
+    if (gitPath) {
+        const shaResult = await runCommand(gitPath, ["rev-parse", "HEAD"], { cwd: target, timeout: TIMEOUT_GIT });
+        pushedSha = shaResult.stdout.trim();
+    }
+
+    // Wait for SonarCloud to analyze the pushed commit
+    if (pushedSha) {
+        await appendLog("Checker", `${job.id}: waiting for commit ${pushedSha.slice(0, 7)} in SonarCloud`);
+        const found = await waitForNewCommit(
+            sonarProjectKey, job.prNumber, pushedSha,
+            getGateMaxMs(), getGatePollMs(),
+            fetchFn ?? fetch
+        );
+        if (!found) {
+            await appendLog("Checker", `${job.id}: commit sha never appeared — waits for you`);
+            return { ok: false, error: "waits for you: commit not analysed yet", status: "waits-for-gate" };
+        }
+    }
+
     await appendLog("Checker", `${job.id}: polling quality gate for PR #${job.prNumber}`);
-    const gateResult = await pollSonarGate(sonarProjectKey, job.prNumber);
+    const gateResult = await pollSonarGate(sonarProjectKey, job.prNumber, undefined, fetchFn);
     await appendLog("Checker", `${job.id}: gate status = ${gateResult.status}`);
 
     if (gateResult.status === "ERROR") {
-        const issues = await fetchSonarIssues(sonarProjectKey, job.prNumber);
+        const issues = await fetchSonarIssues(sonarProjectKey, job.prNumber, fetchFn);
         const fixPrompt = [
             `Fix the following SonarQube issues:`, ``,
             ...issues.map(i => `- ${i}`), ``,
@@ -690,7 +784,8 @@ async function stepGate(
         const fixPromptPath = `${nightDir}/jobs/${job.id}.gate-fix.txt`;
         await writeFile(fixPromptPath, fixPrompt);
 
-        const fixResult = await stepFix(job, nightDir, target, `${nightDir}/jobs`);
+        // Resume the last Tirion session with the gate-fix prompt
+        const fixResult = await stepFix(job, nightDir, target, `${nightDir}/jobs`, fixPrompt);
         if (!fixResult.ok) {
             const commentBody = `NightTrace gave up. Quality gate failed: ${gateResult.details}.`;
             await runGh(target, ["pr", "comment", String(job.prNumber), "--repo", targetRepo, "--body", commentBody], TIMEOUT_GIT);
@@ -708,15 +803,42 @@ async function stepGate(
         }
 
         await commitChanges(target, job, `nighttrace(${job.id}): gate fix for ${job.title || job.id}`);
-        await stepPush(target, job, nightDir, card);
+        await stepPush(target, job, nightDir, card, testResult.testResults, guardResult.details ?? "", diffStat, fixResult.finalMessage ?? "");
 
-        const gateResult2 = await pollSonarGate(sonarProjectKey, job.prNumber);
-        if (gateResult2.status !== "OK") {
+        // After re-push, get the new sha and wait for it
+        let newSha = "";
+        if (gitPath) {
+            const shaResult2 = await runCommand(gitPath, ["rev-parse", "HEAD"], { cwd: target, timeout: TIMEOUT_GIT });
+            newSha = shaResult2.stdout.trim();
+        }
+        if (newSha) {
+            const found = await waitForNewCommit(
+                sonarProjectKey, job.prNumber, newSha,
+                getGateMaxMs(), getGatePollMs(),
+                fetchFn ?? fetch
+            );
+            if (!found) {
+                return { ok: false, error: "waits for you: gate not ready (second check)", status: "waits-for-gate" };
+            }
+        }
+
+        const gateResult2 = await pollSonarGate(sonarProjectKey, job.prNumber, undefined, fetchFn);
+        if (gateResult2.status === "OK") {
+            // proceed to merge rule below
+        } else if (gateResult2.status === "NOT_READY") {
+            // second check not ready -> waits for you
+            return { ok: false, error: "waits for you: gate not ready (second check)", status: "waits-for-gate" };
+        } else {
             return { ok: false, error: "gave-up: quality gate (second check)", status: "gave-up" };
         }
     }
 
     if (gateResult.status === "NOT_READY") {
+        if (gateResult.notFound) {
+            const reason = `SonarQube never analysed PR #${job.prNumber}: check that the SonarQube Cloud GitHub app can see vitatAkhil/node-schedule`;
+            await appendLog("Checker", `${job.id}: ${reason}`);
+            return { ok: false, error: reason, status: "waits-for-gate" };
+        }
         return { ok: false, error: "waits for you: gate not ready", status: "waits-for-gate" };
     }
 
@@ -753,17 +875,20 @@ async function commitChanges(
     job: JobState,
     message: string
 ): Promise<{ ok: boolean; hash?: string; error?: string }> {
-    await runCommand(target, "git", ["add", "-A"], TIMEOUT_GIT);
-    const statusResult = await runCommand(target, "git", ["status", "--porcelain"], TIMEOUT_GIT);
+    const gitPath = findGit();
+    if (!gitPath) return { ok: false, error: "git binary not found" };
+
+    await runCommand(gitPath, ["add", "-A"], { cwd: target, timeout: TIMEOUT_GIT });
+    const statusResult = await runCommand(gitPath, ["status", "--porcelain"], { cwd: target, timeout: TIMEOUT_GIT });
     if (statusResult.stdout.trim().length === 0) {
         return { ok: false, error: "no change" };
     }
-    const commitResult = await runCommand(target, "git", ["commit", "-m", message], TIMEOUT_GIT);
-    if (commitResult.code !== 0) {
+    const commitResult = await runCommand(gitPath, ["commit", "-m", message], { cwd: target, timeout: TIMEOUT_GIT });
+    if (commitResult.exitCode !== 0) {
         await appendLog("Fixer", `${job.id}: NightTrace commit not needed (already committed)`);
         return { ok: true };
     }
-    const hashResult = await runCommand(target, "git", ["rev-parse", "HEAD"], TIMEOUT_GIT);
+    const hashResult = await runCommand(gitPath, ["rev-parse", "HEAD"], { cwd: target, timeout: TIMEOUT_GIT });
     return { ok: true, hash: hashResult.stdout.trim() };
 }
 
@@ -778,12 +903,13 @@ async function giveUp(
     await appendLog("Fixer", `${job.id}: gave up: ${reason}`);
 }
 
-export function createJobsTool(nightDir: string) {
+export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }) {
     return tool({
         name: "jobs",
         description: "Process each selected job through Fixer and Checker steps.",
         inputSchema: {},
         execute: async () => {
+            const fetchFn = deps?.fetch;
             const state = readState<NightState>(`${nightDir}/state.json`);
             const jobs: Record<string, JobState> = state?.jobs ?? {};
             const target = state?.target ?? process.cwd();
@@ -834,6 +960,12 @@ export function createJobsTool(nightDir: string) {
                     testResults: [],
                 };
 
+                // Track accumulated data for PR body
+                let accumulatedTestResults: TestResult[] = [];
+                let accumulatedGuardDetails = "";
+                let accumulatedTirionMessage = "";
+                let accumulatedDiffStat = "";
+
                 for (let i = Math.max(0, startIdx); i < JOB_STEPS.length; i++) {
                     const step = JOB_STEPS[i];
                     await appendLog("Jobs", `${jobId}: step ${step}`);
@@ -852,6 +984,7 @@ export function createJobsTool(nightDir: string) {
                             job.status = "gave-up"; jobGaveUp = true;
                             giveUpReason = result.error ?? "fix failed"; break;
                         }
+                        accumulatedTirionMessage = result.finalMessage ?? "";
                         const commitResult = await commitChanges(target, job, `nighttrace(${jobId}): ${job.title}`);
                         if (!commitResult.ok && commitResult.error === "no change") {
                             if (job.kind === "issue-fix") {
@@ -866,12 +999,20 @@ export function createJobsTool(nightDir: string) {
                     } else if (step === "test") {
                         const result = await stepTest(job, target, nightDir);
                         jobRecord.testResults = result.testResults;
+                        accumulatedTestResults = result.testResults;
                         if (!result.ok) {
-                            const fixResult = await stepFix(job, nightDir, target, jobsDir);
+                            // Send back to Tirion with --resume and last 40 lines of test output
+                            const lastFail = result.testResults.find(tr => !tr.passed);
+                            const testOutputLines = lastFail
+                                ? lastFail.output.split("\n").slice(-40).join("\n")
+                                : "Tests failed";
+                            const sendBackPrompt = `Tests failed. Last output:\n${testOutputLines}\nFix the issue and run npm test. When it passes, answer JOB DONE.`;
+                            const fixResult = await stepFix(job, nightDir, target, jobsDir, sendBackPrompt);
                             if (!fixResult.ok) {
                                 job.status = "gave-up"; jobGaveUp = true;
                                 giveUpReason = "tests fail"; break;
                             }
+                            accumulatedTirionMessage = fixResult.finalMessage ?? accumulatedTirionMessage;
                             const commitResult = await commitChanges(target, job, `nighttrace(${jobId}): ${job.title} (fix 2)`);
                             if (!commitResult.ok && commitResult.error === "no change") {
                                 job.status = "gave-up"; jobGaveUp = true;
@@ -880,6 +1021,7 @@ export function createJobsTool(nightDir: string) {
                             jobRecord.commitHash = commitResult.hash;
                             const testResult2 = await stepTest(job, target, nightDir);
                             jobRecord.testResults = testResult2.testResults;
+                            accumulatedTestResults = testResult2.testResults;
                             if (!testResult2.ok) {
                                 job.status = "gave-up"; jobGaveUp = true;
                                 giveUpReason = "tests fail"; break;
@@ -888,12 +1030,22 @@ export function createJobsTool(nightDir: string) {
                     } else if (step === "guard") {
                         const guardResult = await stepGuard(target, job, card);
                         jobRecord.guardDetails = guardResult.details;
+                        accumulatedGuardDetails = guardResult.details ?? "";
                         if (!guardResult.ok) {
                             job.status = "gave-up"; jobGaveUp = true;
                             giveUpReason = `guard: ${guardResult.details}`; break;
                         }
                     } else if (step === "push") {
-                        const pushResult = await stepPush(target, job, nightDir, card);
+                        // Get diff stat before push
+                        const gitPath = findGit();
+                        if (gitPath) {
+                            const diffStatResult = await runCommand(
+                                gitPath, ["diff", "master...HEAD", "--stat"],
+                                { cwd: target, timeout: TIMEOUT_GIT }
+                            );
+                            accumulatedDiffStat = diffStatResult.stdout.trim();
+                        }
+                        const pushResult = await stepPush(target, job, nightDir, card, accumulatedTestResults, accumulatedGuardDetails, accumulatedDiffStat, accumulatedTirionMessage);
                         jobRecord.prNumber = pushResult.prNumber;
                         jobRecord.prUrl = pushResult.prUrl;
                         if (!pushResult.ok) {
@@ -901,7 +1053,7 @@ export function createJobsTool(nightDir: string) {
                             giveUpReason = `push: ${pushResult.error}`; break;
                         }
                     } else if (step === "gate") {
-                        const gateResult = await stepGate(target, job, nightDir, card);
+                        const gateResult = await stepGate(target, job, nightDir, card, accumulatedTestResults, accumulatedGuardDetails, accumulatedDiffStat, accumulatedTirionMessage, fetchFn);
                         job.status = gateResult.status;
                         if (gateResult.status === "gave-up") {
                             jobGaveUp = true; giveUpReason = gateResult.error ?? "quality gate"; break;
@@ -923,8 +1075,11 @@ export function createJobsTool(nightDir: string) {
 
                 await writeFile(`${jobsDir}/${jobId}.job.json`, JSON.stringify(jobRecord, null, 2));
                 await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
-                await runCommand(target, "git", ["checkout", "master"], TIMEOUT_GIT);
-                await sleep(500);
+                const gitPath = findGit();
+                if (gitPath) {
+                    await runCommand(gitPath, ["checkout", "master"], { cwd: target, timeout: TIMEOUT_GIT });
+                    await sleep(500);
+                }
             }
 
             await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
@@ -934,4 +1089,3 @@ export function createJobsTool(nightDir: string) {
         },
     });
 }
-

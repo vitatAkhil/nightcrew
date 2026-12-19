@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { writeFile, rm, mkdir } from "node:fs/promises";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -55,16 +55,25 @@ test("runTestsThreeTimes: mixed pass/fail → flaky test detected", async () => 
 
 test("getOutdatedPackages: returns array", async () => {
 	const { getOutdatedPackages } = await import("../dist/agents/scout.js");
-
 	const dir = await tmpDir();
 	await writeFile(
 		join(dir, "package.json"),
 		JSON.stringify({ dependencies: { express: "^4.0.0" } }),
 	);
 
-	const pkgs = await getOutdatedPackages(dir);
-	assert.ok(Array.isArray(pkgs), "returns an array");
+	// Fake npm that returns empty JSON (no outdated)
+	const fakeNpm = join(dir, "fake_npm");
+	await writeFile(fakeNpm, `#!/bin/sh\nif [ "$1" = "outdated" ]; then\n  echo '{}'; exit 0;\nfi\nexit 0\n`);
+	chmodSync(fakeNpm, 0o755);
 
+	const origNpm = process.env.NPM_BIN;
+	process.env.NPM_BIN = fakeNpm;
+	try {
+		const pkgs = await getOutdatedPackages(dir);
+		assert.ok(Array.isArray(pkgs), "returns an array");
+	} finally {
+		process.env.NPM_BIN = origNpm;
+	}
 	await rm(dir, { recursive: true, force: true });
 });
 

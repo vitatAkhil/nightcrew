@@ -6,7 +6,8 @@
  * Writes findings to runs/<night>/scout.json.
  */
 import { tool } from "@future-agi/omega-core";
-import { spawn } from "node:child_process";
+import { runCommand } from "../run.js";
+import { findNpm } from "../tools.js";
 import { appendLog } from "../log.js";
 import { readState, writeState } from "../state.js";
 
@@ -47,51 +48,6 @@ interface SonarIssue {
 	message: string;
 }
 
-/**
- * Run a command with an optional timeout and return { stdout, stderr, code, signal }.
- * If `timeoutMs` elapses the child is killed and `{ code: 124, signal: null }` is returned.
- */
-function runCommand(
-	cwd: string,
-	command: string,
-	args: string[],
-	timeoutMs = 15_000
-): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string }> {
-	return new Promise((resolve) => {
-		const child = spawn(command, args, { cwd });
-		let stdout = "";
-		let stderr = "";
-		let resolved = false;
-
-		child.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
-		child.stderr?.on("data", (d: Buffer) => (stderr += d.toString()));
-
-		// Handle spawn errors (e.g. ENOENT when program is missing)
-		child.on("error", (err) => {
-			if (!resolved) {
-				resolved = true;
-				clearTimeout(timer);
-				resolve({ code: 127, signal: null, stdout, stderr: err.message });
-			}
-		});
-
-		const timer = setTimeout(() => {
-			if (!resolved) {
-				resolved = true;
-				child.kill("SIGKILL");
-				resolve({ code: 124, signal: null, stdout, stderr });
-			}
-		}, timeoutMs);
-
-		child.on("close", (code, signal) => {
-			if (!resolved) {
-				resolved = true;
-				clearTimeout(timer);
-				resolve({ code, signal, stdout, stderr });
-			}
-		});
-	});
-}
 
 /**
  * Detect the test command in the target repo:
@@ -99,7 +55,9 @@ function runCommand(
  * - yarn test (fallback)
  */
 async function detectTestCommand(target: string): Promise<string[]> {
-	const result = await runCommand(target, "npm", ["run", "--json"]);
+	const npmPath = findNpm();
+	if (!npmPath) return ["npm", "test"];
+	const result = await runCommand(npmPath, ["run", "--json"], { cwd: target });
 	try {
 		const scripts = JSON.parse(result.stdout).scripts;
 		if (scripts?.test) {
@@ -120,10 +78,16 @@ export async function runTestsThreeTimes(
 	testCmd: string[]
 ): Promise<FlakyTest[]> {	const flakyTests: FlakyTest[] = [];
 	const runResults: boolean[][] = [];
+	const npmPath = findNpm();
 
 	for (let run = 1; run <= 3; run++) {
-		const result = await runCommand(target, testCmd[0], testCmd.slice(1));
-		const passed = result.code === 0;
+		const prog = testCmd[0];
+		const args = testCmd.slice(1);
+		// For npm commands, resolve to absolute path
+		const resolvedProg = prog === "npm" ? (npmPath ?? "npm") : prog;
+		const result = await runCommand(resolvedProg, args, { cwd: target });
+		const passed = result.exitCode === 0;
+		runResults.push([passed]);
 		runResults.push([passed]);
 		await appendLog("Scout", `Test run ${run}/3: ${passed ? "passed" : "failed"}`);
 
@@ -150,13 +114,14 @@ export async function runTestsThreeTimes(
  * Major update of a dependency → high risk.
  */
 export async function getOutdatedPackages(target: string): Promise<OutdatedPackage[]> {
-	const outdatedResult = await runCommand(target, "npm", [
+	const npmPath = findNpm();
+	const outdatedResult = await runCommand(npmPath ?? "npm", [
 		"outdated",
 		"--json",
 		"--long",
-	]);
+	], { cwd: target });
 
-	if (outdatedResult.code !== 0) {
+	if (outdatedResult.exitCode !== 0) {
 		// npm outdated exits 1 when packages ARE outdated — parse stdout anyway
 		const trimmed = outdatedResult.stdout.trim();
 		if (!trimmed || trimmed === "{}") {
@@ -170,7 +135,7 @@ export async function getOutdatedPackages(target: string): Promise<OutdatedPacka
 		const data = JSON.parse(outdatedResult.stdout);
 
 		// Also get package.json to distinguish dependencies vs devDependencies
-		const pkgResult = await runCommand(target, "cat", ["package.json"]);
+		const pkgResult = await runCommand("cat", ["package.json"], { cwd: target });
 		let depTypes: Record<string, string> = {};
 		try {
 			const pkg = JSON.parse(pkgResult.stdout);

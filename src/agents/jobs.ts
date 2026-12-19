@@ -5,6 +5,7 @@
  * Counts attempts per job, not per step.
  */
 import { tool } from "@future-agi/omega-core";
+import { CommandSubagentRunner, createShellSubagentProfile, InMemoryTraceSink, LocalSandbox } from "@future-agi/omega-core";
 import { writeFile, readFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { appendLog } from "../log.js";
@@ -30,6 +31,7 @@ interface JobState {
     lastSessionId?: string;
     lastTirionMessage?: string;
     testResultsData?: TestResultData[];
+    omegaTirionResults?: OmegaTirionResult[];
 }
 
 interface TestResultData {
@@ -317,7 +319,17 @@ export function buildTirionArgs(opts: {
 }
 
 /**
- * Step 2: Fix — run Tirion to implement the change.
+ * Omega result snapshot for a single Tirion round, saved in the job record.
+ */
+interface OmegaTirionResult {
+    status: string;
+    exitCode: number;
+    durationMs: number;
+    summary: string;
+}
+
+/**
+ * Step 2: Fix — run Tirion to implement the change through Omega's CommandSubagentRunner.
  */
 interface TirionRound {
     round: number;
@@ -333,6 +345,7 @@ async function stepFix(
     promptOverride?: string
 ): Promise<{ ok: boolean; error?: string; rounds: TirionRound[]; finalMessage?: string }> {
     const rounds: TirionRound[] = [];
+    const omegaResults: OmegaTirionResult[] = [];
     const maxRounds = 4;
     const totalTimeoutMs = 30 * 60 * 1000; // 30 minutes total per job
     const tirionPath = findTirion();
@@ -379,6 +392,9 @@ async function stepFix(
     let currentSessionId: string | undefined = job.lastSessionId;
     const startTime = Date.now();
 
+    // Build Omega sandbox & profile once per round
+    const sandbox = new LocalSandbox({ mode: "local", root: target, inheritEnv: true });
+
     for (let round = 1; round <= maxRounds; round++) {
         // Check total timeout
         if (Date.now() - startTime >= totalTimeoutMs) {
@@ -406,14 +422,39 @@ async function stepFix(
 
         await appendLog("Fixer", `${job.id}: round ${round}`);
 
+        // Build Omega profile for this round
+        const tirionProfile = createShellSubagentProfile({
+            id: `tirion-${job.id}-round-${round}`,
+            name: "Tirion CLI",
+            command: tirionPath,
+            args,
+            timeoutMs: TIMEOUT_TIRION,
+        });
+
         // Retry logic for exit code 75
         let retryCount = 0;
         const maxRetries = 3;
         let exitCode: number | null = null;
 
         while (retryCount <= maxRetries) {
-            const childResult = await runCommand(tirionPath, args, { cwd: target, timeout: TIMEOUT_TIRION });
+            const trace = new InMemoryTraceSink();
+            const roundStart = Date.now();
+            const childResult = await new CommandSubagentRunner().run({
+                task: promptContent,
+                profile: tirionProfile,
+                sandbox,
+                trace,
+                parent: { agentId: "Fixer" },
+            });
             exitCode = childResult.exitCode;
+
+            // Save Omega result
+            omegaResults.push({
+                status: childResult.status,
+                exitCode,
+                durationMs: Date.now() - roundStart,
+                summary: (childResult.stdout || "").trim().slice(0, 200),
+            });
 
             if (exitCode !== 75 || retryCount >= maxRetries) {
                 break;
@@ -471,6 +512,7 @@ async function stepFix(
 
     // Save last session id for send-back
     job.lastSessionId = currentSessionId;
+    job.omegaTirionResults = omegaResults;
     return { ok: false, error: "max rounds reached", rounds };
 }
 
@@ -1058,6 +1100,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                     } else if (step === "fix") {
                         const result = await stepFix(job, nightDir, target, jobsDir);
                         jobRecord.rounds = result.rounds;
+                        jobRecord.omegaResults = job.omegaTirionResults;
                         if (!result.ok) {
                             job.status = "gave-up"; jobGaveUp = true;
                             giveUpReason = result.error ?? "fix failed"; break;
@@ -1086,6 +1129,7 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
                                 : "Tests failed";
                             const sendBackPrompt = `Tests failed. Last output:\n${testOutputLines}\nFix the issue and run npm test. When it passes, answer JOB DONE.`;
                             const fixResult = await stepFix(job, nightDir, target, jobsDir, sendBackPrompt);
+                            jobRecord.omegaResults = job.omegaTirionResults;
                             if (!fixResult.ok) {
                                 job.status = "gave-up"; jobGaveUp = true;
                                 giveUpReason = "tests fail"; break;

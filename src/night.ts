@@ -71,30 +71,59 @@ export function nextTimeInTz(hhmm: string, tz: string, from: Date): number {
 /**
  * Parse a time value: "HH:MM" or "+<n>s" / "+<n>m" relative to `nightStart`.
  * Returns absolute epoch ms. Relative example: "+45m" → nightStart + 45 minutes.
+ * @param configName - source name for error messages (NIGHT_STOP, NIGHT_LAST_JOB, --until)
  */
-export function parseTimeValue(val: string, nightStart: Date): number {
+export function parseTimeValue(val: string, nightStart: Date, configName?: string): number {
 	// Relative: +30s, +45m
 	const relMatch = val.match(/^\+(\d+)(s|m)$/);
 	if (relMatch) {
 		const n = Number.parseInt(relMatch[1], 10);
+		if (n < 1) {
+			throw new Error(`${configName ?? "value"} must be HH:MM or +<n>s / +<n>m, got: ${val}`);
+		}
 		const unit = relMatch[2];
 		const delta = unit === "s" ? n * 1000 : n * 60 * 1000;
 		return nightStart.getTime() + delta;
 	}
 	// HH:MM → absolute wall-clock time
+	const hmMatch = val.match(/^(\d{1,2}):(\d{2})$/);
+	if (!hmMatch) {
+		throw new Error(`${configName ?? "value"} must be HH:MM or +<n>s / +<n>m, got: ${val}`);
+	}
+	const h = Number.parseInt(hmMatch[1], 10);
+	const m = Number.parseInt(hmMatch[2], 10);
+	if (h < 0 || h > 23 || m < 0 || m > 59) {
+		throw new Error(`${configName ?? "value"} must be HH:MM or +<n>s / +<n>m, got: ${val}`);
+	}
 	return nextTimeInTz(val, process.env.NIGHT_TZ ?? "Asia/Kolkata", nightStart);
 }
 
 /** Get the stop time from env or --until override. Default 07:00. */
 function getStopTime(until?: string, nightStart?: Date): number {
 	const hhmm = until ?? (process.env.NIGHT_STOP ?? "07:00");
-	return parseTimeValue(hhmm, nightStart ?? new Date());
+	const configName = until ? "--until" : "NIGHT_STOP";
+	return parseTimeValue(hhmm, nightStart ?? new Date(), configName);
 }
 
 /** Get the last-job start time. Default 06:00. */
 function getLastJobTime(nightStart?: Date): number {
 	const hhmm = process.env.NIGHT_LAST_JOB ?? "06:00";
-	return parseTimeValue(hhmm, nightStart ?? new Date());
+	return parseTimeValue(hhmm, nightStart ?? new Date(), "NIGHT_LAST_JOB");
+}
+
+/**
+ * Validate NIGHT_STOP and NIGHT_LAST_JOB without starting work.
+ * Throws a clear error if either value is invalid.
+ */
+export function validateTimeValues(nightStart?: Date): void {
+	const stopVal = process.env.NIGHT_STOP;
+	if (stopVal) {
+		parseTimeValue(stopVal, nightStart ?? new Date(), "NIGHT_STOP");
+	}
+	const lastJobVal = process.env.NIGHT_LAST_JOB;
+	if (lastJobVal) {
+		parseTimeValue(lastJobVal, nightStart ?? new Date(), "NIGHT_LAST_JOB");
+	}
 }
 
 /** Current time (always UTC/real time). */

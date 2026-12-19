@@ -102,12 +102,22 @@ test("parseTimeValue: +45m is 45 minutes after night start", async () => {
 test("parseTimeValue: bad value '7pm' is refused with clear error", async () => {
 	const { parseTimeValue } = await import("../dist/night.js");
 	const start = new Date(Date.UTC(2025, 0, 1, 0, 0, 0));
-	// "7pm" does not match /^\+(\d+)(s|m)$/ and is not HH:MM
-	// nextTimeInTz will be called with "7pm" which splits ":" → NaN hour/minute
-	// The function should still return a finite number (fallback) or throw.
-	// We verify it returns a finite number (does not crash).
-	const result = parseTimeValue("7pm", start);
-	assert.ok(typeof result === "number" && isFinite(result), "should return finite number");
+	const badValues = ["7pm", "25:00", "07:60", "+0m", "+5h", ""];
+	for (const val of badValues) {
+		assert.throws(
+			() => parseTimeValue(val, start),
+			{ message: /must be HH:MM or \+\u003cn>s \/ \+\u003cn>m/ }
+		);
+	}
+});
+
+test("parseTimeValue: '07:00' and '+45m' are accepted", async () => {
+	const { parseTimeValue } = await import("../dist/night.js");
+	const start = new Date(Date.UTC(2025, 0, 1, 0, 0, 0));
+	const result1 = parseTimeValue("07:00", start);
+	assert.ok(typeof result1 === "number" && isFinite(result1), "'07:00' should return finite number");
+	const result2 = parseTimeValue("+45m", start);
+	assert.strictEqual(result2, start.getTime() + 45 * 60000);
 });
 
 // ---------------------------------------------------------------------------

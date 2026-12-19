@@ -76,6 +76,14 @@ async function preflight(target: string): Promise<void> {
     }
   }
 
+  // time config – refuse bad NIGHT_STOP / NIGHT_LAST_JOB before any work
+  try {
+    const { validateTimeValues } = await import("./night.js");
+    validateTimeValues();
+  } catch (err: any) {
+    errors.push(`bad time config: ${err.message}`);
+  }
+
   if (errors.length > 0) {
     console.error("preflight failed:");
     for (const e of errors) console.error(`  - ${e}`);

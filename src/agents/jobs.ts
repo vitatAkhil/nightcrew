@@ -6,7 +6,7 @@
  */
 import { tool } from "@future-agi/omega-core";
 import { CommandSubagentRunner, createShellSubagentProfile, InMemoryTraceSink, LocalSandbox } from "@future-agi/omega-core";
-import { writeFile, readFile, mkdir } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { appendLog } from "../log.js";
 import { readState, writeState } from "../state.js";

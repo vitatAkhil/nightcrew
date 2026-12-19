@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test --test-force-exit test/*.test.ts",
     "lint": "eslint src/**/*.ts",
     "night": "npm run build && node --env-file-if-exists=.env dist/cli.js"
   },

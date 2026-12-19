@@ -32,31 +32,72 @@ import { appendLog, toIsoWithTz } from "./log.js";
 
 // ─── Time helpers ────────────────────────────────────────────────────
 
-/** Get the stop time from env or --until override. Default 07:00. */
-function getStopTime(until?: string): number {
-	if (until) {
-		const [h, m] = until.split(":").map(Number);
-		const d = new Date();
-		d.setHours(h, m, 0, 0);
-		return d.getTime();
+/**
+ * Returns the next moment after `from` when the clock in `tz` shows `HH:MM`.
+ * Uses `Intl.DateTimeFormat` to read the time in that zone.
+ * e.g. from 23:00 Asia/Kolkata to 07:00 gives ~8 hours; from 01:00 gives ~6 hours.
+ */
+export function nextTimeInTz(hhmm: string, tz: string, from: Date): number {
+	const [h, m] = hhmm.split(":").map(Number);
+	const fmt = new Intl.DateTimeFormat("en-US", {
+		timeZone: tz,
+		hour: "2-digit", minute: "2-digit", hour12: false
+	});
+	// For each candidate day (today, tomorrow), find the moment the
+	// wall clock in `tz` shows hh:mm and that moment is after `from`.
+	for (let dayOffset = 0; dayOffset < 2; dayOffset++) {
+		// Start at midnight UTC for the candidate day, then walk forward
+		// checking each minute until we see hh:mm in `tz`.
+		const base = new Date(from);
+		base.setUTCHours(0, 0, 0, 0);
+		base.setUTCDate(base.getUTCDate() + dayOffset);
+		let candidate = new Date(base);
+		for (let i = 0; i < 1440; i++) {
+			const parts = fmt.formatToParts(candidate);
+			const curH = parseInt(parts.find(p => p.type === "hour")?.value ?? "0", 10);
+			const curM = parseInt(parts.find(p => p.type === "minute")?.value ?? "0", 10);
+			if (curH === h && curM === m) {
+				if (candidate.getTime() > from.getTime())
+					return candidate.getTime();
+				break;
+			}
+			candidate = new Date(candidate.getTime() + 60000);
+		}
 	}
-	const raw = process.env.NIGHT_STOP ?? "07:00";
-	const [h, m] = raw.split(":").map(Number);
-	const d = new Date();
-	d.setHours(h, m, 0, 0);
-	return d.getTime();
+	// Fallback
+	return from.getTime() + 8 * 3600000;
+}
+
+/**
+ * Parse a time value: "HH:MM" or "+<n>s" / "+<n>m" relative to `nightStart`.
+ * Returns absolute epoch ms. Relative example: "+45m" → nightStart + 45 minutes.
+ */
+export function parseTimeValue(val: string, nightStart: Date): number {
+	// Relative: +30s, +45m
+	const relMatch = val.match(/^\+(\d+)(s|m)$/);
+	if (relMatch) {
+		const n = Number.parseInt(relMatch[1], 10);
+		const unit = relMatch[2];
+		const delta = unit === "s" ? n * 1000 : n * 60 * 1000;
+		return nightStart.getTime() + delta;
+	}
+	// HH:MM → absolute wall-clock time
+	return nextTimeInTz(val, process.env.NIGHT_TZ ?? "Asia/Kolkata", nightStart);
+}
+
+/** Get the stop time from env or --until override. Default 07:00. */
+function getStopTime(until?: string, nightStart?: Date): number {
+	const hhmm = until ?? (process.env.NIGHT_STOP ?? "07:00");
+	return parseTimeValue(hhmm, nightStart ?? new Date());
 }
 
 /** Get the last-job start time. Default 06:00. */
-function getLastJobTime(): number {
-	const raw = process.env.NIGHT_LAST_JOB ?? "06:00";
-	const [h, m] = raw.split(":").map(Number);
-	const d = new Date();
-	d.setHours(h, m, 0, 0);
-	return d.getTime();
+function getLastJobTime(nightStart?: Date): number {
+	const hhmm = process.env.NIGHT_LAST_JOB ?? "06:00";
+	return parseTimeValue(hhmm, nightStart ?? new Date());
 }
 
-/** Current time in the night's timezone. */
+/** Current time (always UTC/real time). */
 function nowInTz(): number {
 	return Date.now();
 }
@@ -64,6 +105,11 @@ function nowInTz(): number {
 /** Sleep for ms milliseconds. */
 function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Idle wait in ms. Default 30 minutes. */
+function getIdleMs(): number {
+	return Number.parseInt(process.env.NIGHTTRACE_IDLE_MS ?? "1800000", 10);
 }
 
 // ─── State types ─────────────────────────────────────────────────────
@@ -83,6 +129,10 @@ interface RoundState {
 	step: string;
 	/** Current job id being worked on. */
 	currentJobId?: string;
+	/** Stop time in ms (computed at night start, preserved across resume). */
+	stopTime?: number;
+	/** Last-job time in ms (computed at night start, preserved across resume). */
+	lastJobTime?: number;
 }
 
 // ─── Workflow factory (used per round for scout + lead + jobs) ────────
@@ -247,8 +297,9 @@ async function reCheckGates(nightDir: string, round: number, fetchFn?: typeof fe
  * @param until - optional --until HH:MM override for stop time
  */
 export async function runNight(nightDir: string, target: string, until?: string) {
-	const stopTime = getStopTime(until);
-	const lastJobTime = getLastJobTime();
+	const nightStart = new Date();
+	const stopTime = getStopTime(until, nightStart);
+	const lastJobTime = getLastJobTime(nightStart);
 	const runner = createRunner(nightDir);
 
 	await appendLog("NightTrace", `Night started: ${toIsoWithTz(new Date())} (stop ${until ?? "07:00"})`);
@@ -262,20 +313,31 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		waitingIds: [],
 		step: "init"
 	};
+	// On resume, restore the originally computed stop/lastJob times so a resumed
+	// night keeps the same clock boundaries as the original run.
 	if (hasIncompleteCheckpoint(nightDir)) {
 		const loaded = loadRoundState(nightDir);
 		if (loaded) {
 			roundState = loaded;
+			if (loaded.stopTime) roundState.stopTime = loaded.stopTime;
+			if (loaded.lastJobTime) roundState.lastJobTime = loaded.lastJobTime;
 			await appendLog("NightTrace", `resumed at round ${roundState.round}, step ${roundState.step}`);
 		}
 	}
 
+	// Use restored times on resume, freshly computed times on new runs
+	const effectiveStop = roundState.stopTime ?? stopTime;
+	const effectiveLastJob = roundState.lastJobTime ?? lastJobTime;
+	// Persist computed boundaries
+	roundState.stopTime = effectiveStop;
+	roundState.lastJobTime = effectiveLastJob;
+
 	const startTime = Date.now();
 
 	// ── Run rounds ──────────────────────────────────────────────────
-	while (nowInTz() < lastJobTime) {
+	while (nowInTz() < effectiveLastJob) {
 		// Check if stop time reached
-		if (nowInTz() >= stopTime) {
+		if (nowInTz() >= effectiveStop) {
 			await appendLog("NightTrace", `Stop time reached: ${toIsoWithTz(new Date())}`);
 			break;
 		}
@@ -305,6 +367,14 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			result = await runner.run(workflow, {
 				input: { target, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
 			});
+		}
+
+		// If the Lead picked 0 new jobs, leave the round loop at once
+		const leadOutput = result?.output as { jobCount?: number } | undefined;
+		const newCount = leadOutput?.jobCount ?? 0;
+		if (newCount === 0) {
+			await appendLog("NightTrace", `round ${roundState.round}: no new jobs`);
+			break;
 		}
 
 		// Collect job IDs processed this round
@@ -345,10 +415,10 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		await appendLog("NightTrace", `round ${roundState.round - 1} done`);
 	}
 
-	// ── Idle period: re-check gates and scout every 30 min ──────────
+	// ── Idle period: re-check gates and scout every NIGHTTRACE_IDLE_MS ─
 	await appendLog("NightTrace", `Idle period started: ${toIsoWithTz(new Date())}`);
-	while (nowInTz() < stopTime) {
-		const remaining = stopTime - nowInTz();
+	while (nowInTz() < effectiveStop) {
+		const remaining = effectiveStop - nowInTz();
 		if (remaining <= 0) break;
 
 		await reCheckGates(nightDir, roundState.round);
@@ -357,7 +427,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 		saveRoundState(nightDir, roundState);
 		await appendLog("NightTrace", `round ${roundState.round}: idle re-check at ${toIsoWithTz(new Date())}`);
 
-		const waitTime = Math.min(30 * 60 * 1000, remaining);
+		const waitTime = Math.min(getIdleMs(), remaining);
 		if (waitTime <= 0) break;
 		await sleep(waitTime);
 	}

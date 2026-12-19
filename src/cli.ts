@@ -13,9 +13,9 @@ const runsDir = process.env.NIGHTTRACE_RUNS_DIR ?? "runs";
 function parseUntil(): string | undefined {
   const raw = process.argv.find((v, i, a) => a[i - 1] === "--until");
   if (!raw) return undefined;
-  const m = raw.match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) {
-    console.error(`--until must be HH:MM, got: ${raw}`);
+  // Accept HH:MM or +<n>s / +<n>m (relative)
+  if (!raw.match(/^\d{1,2}:\d{2}$/) && !raw.match(/^\+\d+(s|m)$/)) {
+    console.error(`--until must be HH:MM or +N<s|m> (relative), got: ${raw}`);
     process.exit(1);
   }
   return raw;

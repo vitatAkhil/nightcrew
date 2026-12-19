@@ -237,6 +237,37 @@ if (BEHAVIOR === "slow-fix") {
   process.exit(0);
 }
 
+// exit1-then-done: round 1 exits 1 with error in result, round 2+ succeeds
+if (BEHAVIOR === "exit1-then-done") {
+  if (attempts === 1) {
+    setResult(JSON.stringify({
+      session_id: "fake-sess-" + attempts,
+      exit_code: 1,
+      final_text: "",
+      error: "provider stream failed: XML syntax error on line 23: unexpected EOF; try again",
+      tools: { calls: [] }
+    }));
+    process.exit(1);
+  }
+  setResult(SUCCESS);
+  process.exit(0);
+}
+
+// no-done-then-done: round 1 no JOB DONE, round 2+ succeeds with JOB DONE
+if (BEHAVIOR === "no-done-then-done") {
+  if (attempts === 1) {
+    setResult(JSON.stringify({
+      session_id: "fake-sess-" + attempts,
+      exit_code: 0,
+      final_text: "Working on it...",
+      tools: { calls: [] }
+    }));
+    process.exit(0);
+  }
+  setResult(SUCCESS);
+  process.exit(0);
+}
+
 // default: just succeed
 setResult(SUCCESS);
 process.exit(0);

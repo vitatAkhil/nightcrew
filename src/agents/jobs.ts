@@ -10,7 +10,7 @@ import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { appendLog } from "../log.js";
 import { readState, writeState } from "../state.js";
 import { runCommand } from "../run.js";
-import { findTirion, findGit, findNpm, findGh } from "../tools.js";
+import { findTirion, findGit, findNpm, findGh, isForkRemote } from "../tools.js";
 
 type JobStep = "branch" | "fix" | "test" | "guard" | "push" | "gate";
 
@@ -924,12 +924,41 @@ export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }
             const fetchFn = deps?.fetch;
             const state = readState<NightState>(`${nightDir}/state.json`);
             const jobs: Record<string, JobState> = state?.jobs ?? {};
-            const target = state?.target ?? process.cwd();
+            if (!state?.target) {
+                throw new Error("no target in state.json");
+            }
+            const target = state.target;
             const onlyJobId = state?.onlyJobId;
             const jobsDir = `${nightDir}/jobs`;
             mkdirSync(jobsDir, { recursive: true });
 
             await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
+
+            // Safety check: the target's origin must be a fork (skippable for tests)
+            const gitPath = findGit();
+            if (gitPath && !process.env.NIGHTTRACE_SKIP_FORK_CHECK) {
+                try {
+                    const originResult = await runCommand(gitPath, ["remote", "get-url", "origin"], { cwd: target, timeout: 10_000 });
+                    const originUrl = originResult.stdout.trim();
+                    if (originUrl && !isForkRemote(originUrl)) {
+                        await appendLog("Jobs", `target ${target} is not the fork (origin ${originUrl})`);
+                        // Give up all queued jobs
+                        for (const jobId of Object.keys(jobs)) {
+                            const j = jobs[jobId];
+                            if (j.status === "queued" || j.status === "in-progress" || !j.status) {
+                                j.status = "gave-up";
+                                j.gaveUpReason = `target ${target} is not the fork (origin ${originUrl})`;
+                                const jobFile = `${jobsDir}/${jobId}.json`;
+                                await writeFile(jobFile, JSON.stringify(j, null, 2));
+                            }
+                        }
+                        await writeState(`${nightDir}/state.json`, { step: "jobs", target, jobs, onlyJobId });
+                        return { status: "fork-check-failed" };
+                    }
+                } catch {
+                    // target may not have a git repo; skip check
+                }
+            }
 
             const jobIds = onlyJobId
                 ? Object.keys(jobs).filter((id) => id === onlyJobId)

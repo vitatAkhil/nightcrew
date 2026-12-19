@@ -357,9 +357,14 @@ export async function runNight(nightDir: string, target: string, until?: string)
 	// Use restored times on resume, freshly computed times on new runs
 	const effectiveStop = roundState.stopTime ?? stopTime;
 	const effectiveLastJob = roundState.lastJobTime ?? lastJobTime;
-	// Persist computed boundaries
+	// Persist computed boundaries and the target path so the Scout and jobs tools
+	// always read the correct target from state.json instead of falling back.
 	roundState.stopTime = effectiveStop;
 	roundState.lastJobTime = effectiveLastJob;
+	saveRoundState(nightDir, roundState);
+	// Persist target alongside already-saved roundState (preserve existing fields)
+	const currentState = readState(`${nightDir}/state.json`) ?? {};
+	writeState(`${nightDir}/state.json`, { ...currentState, target });
 
 	const startTime = Date.now();
 

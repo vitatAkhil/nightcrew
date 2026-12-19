@@ -220,6 +220,7 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 		NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
 		NIGHTTRACE_GATE_MAX_MS: process.env.NIGHTTRACE_GATE_MAX_MS,
 		NIGHTTRACE_GATE_POLL_MS: process.env.NIGHTTRACE_GATE_POLL_MS,
+		NIGHTTRACE_SKIP_FORK_CHECK: process.env.NIGHTTRACE_SKIP_FORK_CHECK,
 		SONAR_ISSUES_RESPONSE: process.env.SONAR_ISSUES_RESPONSE,
 	};
 	process.env.TIRION_BIN = fakeTirionSh;
@@ -228,6 +229,7 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 	process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
 	process.env.NIGHTTRACE_GATE_MAX_MS = "300";
 	process.env.NIGHTTRACE_GATE_POLL_MS = "20";
+	process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
 
 	return { nightDir, saved, gateResponse };
 }
@@ -607,6 +609,7 @@ test("gate: waits for new sha then merges (risk 30)", async () => {
 			NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
 			NIGHTTRACE_GATE_MAX_MS: process.env.NIGHTTRACE_GATE_MAX_MS,
 			NIGHTTRACE_GATE_POLL_MS: process.env.NIGHTTRACE_GATE_POLL_MS,
+			NIGHTTRACE_SKIP_FORK_CHECK: process.env.NIGHTTRACE_SKIP_FORK_CHECK,
 		};
 		process.env.TIRION_BIN = fakeTirionSh;
 		process.env.GH_BIN = fakeGhSh;
@@ -614,6 +617,7 @@ test("gate: waits for new sha then merges (risk 30)", async () => {
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
 		process.env.NIGHTTRACE_GATE_MAX_MS = "300";
 		process.env.NIGHTTRACE_GATE_POLL_MS = "20";
+		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
 		
 		runSync(targetDir, "git", ["checkout", "-B", `nighttrace/${jobId}`]);
 		writeFileSync(join(targetDir, "lib/utils.js"), "export const ok = true; // modified\n");
@@ -691,6 +695,7 @@ test("gate: sha never appears → waits-for-gate", async () => {
 			NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
 			NIGHTTRACE_GATE_MAX_MS: process.env.NIGHTTRACE_GATE_MAX_MS,
 			NIGHTTRACE_GATE_POLL_MS: process.env.NIGHTTRACE_GATE_POLL_MS,
+			NIGHTTRACE_SKIP_FORK_CHECK: process.env.NIGHTTRACE_SKIP_FORK_CHECK,
 		};
 		process.env.TIRION_BIN = fakeTirionSh;
 		process.env.GH_BIN = fakeGhSh;
@@ -698,6 +703,7 @@ test("gate: sha never appears → waits-for-gate", async () => {
 		process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
 		process.env.NIGHTTRACE_GATE_MAX_MS = "300";
 		process.env.NIGHTTRACE_GATE_POLL_MS = "20";
+		process.env.NIGHTTRACE_SKIP_FORK_CHECK = "1";
 		
 		runSync(targetDir, "git", ["checkout", "-B", `nighttrace/${jobId}`]);
 		writeFileSync(join(targetDir, "lib/utils.js"), "export const ok = true; // modified\n");

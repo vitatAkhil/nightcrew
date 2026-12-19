@@ -318,6 +318,16 @@ function buildMarkdown(
 		lines.push(``);
 	}
 
+	// Check for left-for-later.json and add section if exists
+	const leftPath = `${nightDir}/left-for-later.json`;
+	if (existsSync(leftPath)) {
+		const left = JSON.parse(readFileSync(leftPath, "utf8"));
+		lines.push(`## Left for a later night`);
+		lines.push(``);
+		lines.push(`${left.waiting} PRs already wait for a person, so ${left.leftForLater} more job(s) that would also wait were not started. Review the waiting PRs and the next night picks these up.`);
+		lines.push(``);
+	}
+
 	// Numbers
 	lines.push(`## Numbers`);
 	lines.push(``);

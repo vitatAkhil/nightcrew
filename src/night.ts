@@ -321,8 +321,8 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			roundState = loaded;
 			if (loaded.stopTime) roundState.stopTime = loaded.stopTime;
 			if (loaded.lastJobTime) roundState.lastJobTime = loaded.lastJobTime;
-			await appendLog("NightTrace", `resumed at round ${roundState.round}, step ${roundState.step}`);
 		}
+		await appendLog("NightTrace", `resumed at round ${roundState.round}, step ${roundState.step}`);
 	}
 
 	// Use restored times on resume, freshly computed times on new runs

@@ -170,7 +170,11 @@
 	  process.exit(0);
 	}
 	if (argv[0] === "pr" && argv[1] === "view") {
-	  process.exit(1);
+	  // Return PR number when asked for JSON, else exit 0
+	  if (argv.includes("--json")) {
+	    process.stdout.write(JSON.stringify({ number: 7, url: "https://github.com/test/test/pull/7" }));
+	  }
+	  process.exit(0);
 	}
 	process.exit(0);
 	`);
@@ -328,9 +332,10 @@
 		const jobId2 = jobIds[1];
 	
 		// Wait for first job to complete (it uses the fast fake-tirion)
+		const firstFinished = new Set(["passed", "gave-up", "waits-for-gate"]);
 		await waitForStateCondition(
 			nightDir,
-			(s) => s.jobs?.[jobId1]?.status === "passed" || s.jobs?.[jobId1]?.status === "gave-up",
+			(s) => firstFinished.has(s.jobs?.[jobId1]?.status),
 			30_000,
 			`job ${jobId1} never completed`,
 		);

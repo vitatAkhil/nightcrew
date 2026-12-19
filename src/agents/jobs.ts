@@ -199,7 +199,11 @@ export async function pollSonarGate(
 
     while (Date.now() < endTime) {
         try {
-            const resp = await f(url, { headers, signal: AbortSignal.timeout(10_000) });
+            // Bound per-fetch timeout to remaining poll budget so unreachable
+            // hosts don't burn the whole gate window on a single request.
+            const remaining = endTime - Date.now();
+            const fetchTimeout = Math.min(10_000, Math.max(0, remaining));
+            const resp = await f(url, { headers, signal: AbortSignal.timeout(fetchTimeout) });
             const body = await resp.json() as any;
             const gateStatus = body.projectStatus?.status;
             if (gateStatus === "OK") {
@@ -246,7 +250,7 @@ export async function fetchSonarIssues(
     }
 
     try {
-        const resp = await f(url, { headers, signal: AbortSignal.timeout(10_000) });
+        const resp = await f(url, { headers, signal: AbortSignal.timeout(5_000) });
         const body = await resp.json() as any;
         return (body.issues || []).map((i: any) => `${i.message} (${i.rule})`);
     } catch {

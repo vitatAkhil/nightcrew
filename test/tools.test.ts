@@ -55,3 +55,14 @@ test("isForkRemote refuses upstream URL", async () => {
 	assert.equal(isForkRemote("https://github.com/node-schedule/node-schedule"), false);
 	assert.equal(isForkRemote("git@github.com:node-schedule/node-schedule.git"), false);
 });
+
+test("isForkRemote accepts the express fork and refuses look-alikes", async () => {
+	const { isForkRemote } = await import("../dist/tools.js");
+	assert.ok(isForkRemote("vitatAkhil/express"));
+	assert.ok(isForkRemote("https://github.com/vitatAkhil/express.git"));
+	assert.ok(isForkRemote("git@github.com:vitatAkhil/express.git"));
+	assert.equal(isForkRemote("expressjs/express"), false);
+	assert.equal(isForkRemote("https://github.com/expressjs/express.git"), false);
+	assert.equal(isForkRemote("vitatAkhil/expressX"), false);
+	assert.equal(isForkRemote("https://github.com/vitatAkhil/node-schedule-evil"), false);
+});

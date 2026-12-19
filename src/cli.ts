@@ -3,7 +3,7 @@
  * CLI entry point for NightTrace.
  * Reads config from .env, runs preflight checks, then executes the night shift.
  */
-import { findTirion, findGit, findNpm, findGh } from "./tools.js";
+import { findTirion, findGit, findNpm, findGh, isForkRemote } from "./tools.js";
 
 const nightName = process.env.NIGHT_NAME ?? new Date().toISOString().slice(0, 10);
 const runsDir = process.env.NIGHTTRACE_RUNS_DIR ?? "runs";
@@ -46,14 +46,8 @@ async function preflight(): Promise<void> {
   const targetRepo = process.env.TARGET_REPO;
   if (!targetRepo) {
     errors.push("TARGET_REPO not set in .env");
-  } else {
-    const remoteOk = targetRepo === "vitatAkhil/node-schedule" ||
-      targetRepo === "vitatAkhil/node-schedule.git" ||
-      targetRepo === "git@github.com:vitatAkhil/node-schedule" ||
-      targetRepo === "git@github.com:vitatAkhil/node-schedule.git";
-    if (!remoteOk) {
-      errors.push(`TARGET_REPO must be vitatAkhil/node-schedule, got: ${targetRepo}`);
-    }
+  } else if (!isForkRemote(targetRepo)) {
+    errors.push(`TARGET_REPO must be a fork remote, got: ${targetRepo}`);
   }
 
   if (errors.length > 0) {

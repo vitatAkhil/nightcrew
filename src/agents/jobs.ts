@@ -178,8 +178,7 @@ export async function pollSonarGate(
     maxWaitMs?: number,
     fetchFn?: typeof fetch
 ): Promise<{ status: "OK" | "ERROR" | "NOT_READY"; details?: string; notFound?: boolean }> {
-    // Test injection point: use fake fetch if provided
-    const f = (globalThis as any).__ntFetchMock ?? fetchFn ?? fetch;
+    const f = fetchFn ?? fetch;
     const url = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${sonarProjectKey}&pullRequest=${prNumber}`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
@@ -231,8 +230,7 @@ export async function fetchSonarIssues(
     prNumber: number,
     fetchFn?: typeof fetch
 ): Promise<string[]> {
-    // Test injection point: use fake fetch if provided
-    const f = (globalThis as any).__ntFetchMock ?? fetchFn ?? fetch;
+    const f = fetchFn ?? fetch;
     const url = `https://sonarcloud.io/api/issues/search?componentKeys=${sonarProjectKey}&pullRequest=${prNumber}&resolved=false`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
@@ -689,6 +687,46 @@ async function stepPush(
 }
 
 /**
+ * Wait until the PR in SonarCloud shows the expected commit sha.
+ * Polls the project_pull_requests/list API until the PR entry has
+ * commit.sha equal to expectedSha, or the max wait expires.
+ * Returns true when the sha is found (gate may now be read), false on timeout.
+ */
+async function waitForNewCommit(
+    sonarProjectKey: string,
+    prNumber: number,
+    expectedSha: string,
+    maxWaitMs: number,
+    pollMs: number,
+    fetchFn: typeof fetch
+): Promise<boolean> {
+    const url = `https://sonarcloud.io/api/project_pull_requests/list?project=${sonarProjectKey}`;
+    const headers: Record<string, string> = { "Accept": "application/json" };
+    const token = getSonarToken();
+    if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const endTime = Date.now() + maxWaitMs;
+    while (Date.now() < endTime) {
+        try {
+            const resp = await fetchFn(url, { headers });
+            const body = await resp.json() as any;
+            const prs = body.pullRequests || [];
+            for (const pr of prs) {
+                if (Number(pr.key) === prNumber && pr.commit?.sha === expectedSha) {
+                    return true;
+                }
+            }
+        } catch {
+            // network error, keep polling
+        }
+        await sleep(pollMs);
+    }
+    return false;
+}
+
+/**
  * Step 6 (gate): poll SonarQube quality gate and apply merge rule.
  */
 async function stepGate(
@@ -699,7 +737,8 @@ async function stepGate(
     testResults: TestResult[],
     guardDetails: string,
     diffStat: string,
-    tirionFinalMessage: string
+    tirionFinalMessage: string,
+    fetchFn?: typeof fetch
 ): Promise<{ ok: boolean; error?: string; status: string }> {
     const targetRepo = process.env.TARGET_REPO ?? "vitatAkhil/node-schedule";
     const sonarProjectKey = getSonarProjectKey();
@@ -708,12 +747,34 @@ async function stepGate(
         return { ok: false, error: "no PR number", status: "failed" };
     }
 
+    // Get the pushed commit sha so we wait for the right analysis
+    const gitPath = findGit();
+    let pushedSha = "";
+    if (gitPath) {
+        const shaResult = await runCommand(gitPath, ["rev-parse", "HEAD"], { cwd: target, timeout: TIMEOUT_GIT });
+        pushedSha = shaResult.stdout.trim();
+    }
+
+    // Wait for SonarCloud to analyze the pushed commit
+    if (pushedSha) {
+        await appendLog("Checker", `${job.id}: waiting for commit ${pushedSha.slice(0, 7)} in SonarCloud`);
+        const found = await waitForNewCommit(
+            sonarProjectKey, job.prNumber, pushedSha,
+            getGateMaxMs(), getGatePollMs(),
+            fetchFn ?? fetch
+        );
+        if (!found) {
+            await appendLog("Checker", `${job.id}: commit sha never appeared — waits for you`);
+            return { ok: false, error: "waits for you: commit not analysed yet", status: "waits-for-gate" };
+        }
+    }
+
     await appendLog("Checker", `${job.id}: polling quality gate for PR #${job.prNumber}`);
-    const gateResult = await pollSonarGate(sonarProjectKey, job.prNumber);
+    const gateResult = await pollSonarGate(sonarProjectKey, job.prNumber, undefined, fetchFn);
     await appendLog("Checker", `${job.id}: gate status = ${gateResult.status}`);
 
     if (gateResult.status === "ERROR") {
-        const issues = await fetchSonarIssues(sonarProjectKey, job.prNumber);
+        const issues = await fetchSonarIssues(sonarProjectKey, job.prNumber, fetchFn);
         const fixPrompt = [
             `Fix the following SonarQube issues:`, ``,
             ...issues.map(i => `- ${i}`), ``,
@@ -744,7 +805,24 @@ async function stepGate(
         await commitChanges(target, job, `nighttrace(${job.id}): gate fix for ${job.title || job.id}`);
         await stepPush(target, job, nightDir, card, testResult.testResults, guardResult.details ?? "", diffStat, fixResult.finalMessage ?? "");
 
-        const gateResult2 = await pollSonarGate(sonarProjectKey, job.prNumber);
+        // After re-push, get the new sha and wait for it
+        let newSha = "";
+        if (gitPath) {
+            const shaResult2 = await runCommand(gitPath, ["rev-parse", "HEAD"], { cwd: target, timeout: TIMEOUT_GIT });
+            newSha = shaResult2.stdout.trim();
+        }
+        if (newSha) {
+            const found = await waitForNewCommit(
+                sonarProjectKey, job.prNumber, newSha,
+                getGateMaxMs(), getGatePollMs(),
+                fetchFn ?? fetch
+            );
+            if (!found) {
+                return { ok: false, error: "waits for you: gate not ready (second check)", status: "waits-for-gate" };
+            }
+        }
+
+        const gateResult2 = await pollSonarGate(sonarProjectKey, job.prNumber, undefined, fetchFn);
         if (gateResult2.status === "OK") {
             // proceed to merge rule below
         } else if (gateResult2.status === "NOT_READY") {
@@ -825,12 +903,13 @@ async function giveUp(
     await appendLog("Fixer", `${job.id}: gave up: ${reason}`);
 }
 
-export function createJobsTool(nightDir: string) {
+export function createJobsTool(nightDir: string, deps?: { fetch?: typeof fetch }) {
     return tool({
         name: "jobs",
         description: "Process each selected job through Fixer and Checker steps.",
         inputSchema: {},
         execute: async () => {
+            const fetchFn = deps?.fetch;
             const state = readState<NightState>(`${nightDir}/state.json`);
             const jobs: Record<string, JobState> = state?.jobs ?? {};
             const target = state?.target ?? process.cwd();
@@ -974,7 +1053,7 @@ export function createJobsTool(nightDir: string) {
                             giveUpReason = `push: ${pushResult.error}`; break;
                         }
                     } else if (step === "gate") {
-                        const gateResult = await stepGate(target, job, nightDir, card, accumulatedTestResults, accumulatedGuardDetails, accumulatedDiffStat, accumulatedTirionMessage);
+                        const gateResult = await stepGate(target, job, nightDir, card, accumulatedTestResults, accumulatedGuardDetails, accumulatedDiffStat, accumulatedTirionMessage, fetchFn);
                         job.status = gateResult.status;
                         if (gateResult.status === "gave-up") {
                             jobGaveUp = true; giveUpReason = gateResult.error ?? "quality gate"; break;

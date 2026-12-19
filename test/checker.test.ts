@@ -121,21 +121,46 @@ function makeShellWrapper(base: string, mjs: string, name: string): string {
 	return sh;
 }
 
-/** Restore env vars and __ntFetchMock after a test. */
-function restoreEnv(envs: Record<string, string | undefined>, prevMock?: unknown) {
+/** Fake fetch factory: returns a fetch function that responds to both
+ *  /api/qualitygates/, /api/issues/ and /api/project_pull_requests/list URLs.
+ *  The project_pull_requests/list handler always reads the current HEAD sha
+ *  so it stays in sync when the code re-pushes after a send-back.
+ */
+function makeFakeFetchForSha(
+	targetDir: string,
+	gateBody: any,
+	sonarIssuesResp: string
+) {
+	let prListIdx = 0;
+	const prList: Array<any> = [];
+	return async (url: string | URL) => {
+		const u = String(url);
+		if (u.includes("/api/issues/")) {
+			return { json: async () => ({ issues: parseSonarIssues(sonarIssuesResp) }) };
+		}
+		if (u.includes("/api/project_pull_requests/list")) {
+			// Always read the current HEAD sha so re-pushes are detected
+			const currentSha = runSync(targetDir, "git", ["rev-parse", "HEAD"]).stdout.trim();
+			const resp = prList[prListIdx] ?? { pullRequests: [{ key: "42", commit: { sha: currentSha } }] };
+			prListIdx++;
+			return { json: async () => resp };
+		}
+		return { json: async () => gateBody };
+	};
+}
+
+/** Restore env vars after a test. */
+function restoreEnv(envs: Record<string, string | undefined>) {
 	for (const [k, v] of Object.entries(envs)) {
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
-	if (prevMock !== undefined) (globalThis as any).__ntFetchMock = prevMock;
-	else delete (globalThis as any).__ntFetchMock;
 }
 
 /** Parse gateResponse JSON into the shape pollSonarGate expects (projectStatus.status). */
 function buildGateBody(raw: string): { projectStatus?: { status?: string; failedCriteria?: any[] } } {
 	try {
 		const obj = JSON.parse(raw);
-		// Support both flat { status: "OK" } and nested { projectStatus: { status: "OK" } }
 		if (obj.projectStatus) return obj;
 		if (obj.status) return { projectStatus: { status: obj.status, failedCriteria: obj.details ? [{ parameter: "details", op: ":", threshold: obj.details }] : [] } };
 		return obj;
@@ -149,7 +174,10 @@ function parseSonarIssues(raw: string): any[] {
 	try { return JSON.parse(raw); } catch { return []; }
 }
 
-/** Setup: create fake binaries and state for a single-job test. */
+/** Setup: create fake binaries and state for a single-job test.
+ *  Does NOT create fakeFetch — callers create it after their git commits
+ *  so the PR-list responses carry the correct HEAD sha.
+ */
 function setupJob(base: string, runsDir: string, targetDir: string, nightName: string, jobId: string,
 	card: Record<string, unknown>, lastStep: string, riskScore: number, gateResponse: string) {
 	const nightDir = join(runsDir, nightName);
@@ -180,11 +208,8 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 	const fakeGhMjs = writeFakeGh(base, jobId);
 	const fakeGhSh = makeShellWrapper(base, fakeGhMjs, "fake-gh.sh");
 
-	// Fake npm: exits 0 for any command so stepTest / stepFix pass instantly
 	const fakeNpmMjs = join(base, `fake-npm-${jobId}.mjs`);
-	writeFileSync(fakeNpmMjs, `
-		process.exit(0);
-	`);
+	writeFileSync(fakeNpmMjs, `process.exit(0);`);
 	const fakeNpmSh = makeShellWrapper(base, fakeNpmMjs, "fake-npm.sh");
 
 	const saved: Record<string, string | undefined> = {
@@ -193,23 +218,18 @@ function setupJob(base: string, runsDir: string, targetDir: string, nightName: s
 		NPM_BIN: process.env.NPM_BIN,
 		AUTO_MERGE: process.env.AUTO_MERGE,
 		NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
+		NIGHTTRACE_GATE_MAX_MS: process.env.NIGHTTRACE_GATE_MAX_MS,
+		NIGHTTRACE_GATE_POLL_MS: process.env.NIGHTTRACE_GATE_POLL_MS,
+		SONAR_ISSUES_RESPONSE: process.env.SONAR_ISSUES_RESPONSE,
 	};
 	process.env.TIRION_BIN = fakeTirionSh;
 	process.env.GH_BIN = fakeGhSh;
 	process.env.NPM_BIN = fakeNpmSh;
 	process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
+	process.env.NIGHTTRACE_GATE_MAX_MS = "300";
+	process.env.NIGHTTRACE_GATE_POLL_MS = "20";
 
-	// Inject fake fetch for pollSonarGate / fetchSonarIssues via globalThis.__ntFetchMock
-	const prevMock = (globalThis as any).__ntFetchMock;
-	const gateBody = buildGateBody(gateResponse);
-	(globalThis as any).__ntFetchMock = async (url: string | URL) => {
-		const body = typeof url === "string" && url.includes("/api/issues/")
-			? { issues: parseSonarIssues(process.env.SONAR_ISSUES_RESPONSE ?? "[]") }
-			: gateBody;
-		return { json: async () => body };
-	};
-
-	return { nightDir, saved, prevMock };
+	return { nightDir, saved, gateResponse };
 }
 
 // ---------------------------------------------------------------------------
@@ -220,7 +240,7 @@ test("guard: refuses a deleted test file", async () => {
 	const jobId = "guard-del";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-guard-del", jobId,
+		const { nightDir, fakeFetch, saved } = setupJob(base, runsDir, targetDir, "checker-guard-del", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Guard delete test", files: ["lib/utils.js"] },
 			"test", 10, JSON.stringify({ status: "OK" }));
 
@@ -234,7 +254,7 @@ test("guard: refuses a deleted test file", async () => {
 
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "gave-up");
@@ -256,7 +276,7 @@ test("guard: refuses .skip( in test file", async () => {
 	const jobId = "guard-skip";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-guard-skip", jobId,
+		const { nightDir, fakeFetch, saved } = setupJob(base, runsDir, targetDir, "checker-guard-skip", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Guard skip test", files: ["test/basic.test.js", "lib/utils.js"] },
 			"test", 10, JSON.stringify({ status: "OK" }));
 
@@ -269,7 +289,7 @@ test("guard: refuses .skip( in test file", async () => {
 
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "gave-up");
@@ -291,7 +311,7 @@ test("guard: refuses out-of-scope file", async () => {
 	const jobId = "guard-ooo";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-guard-ooo", jobId,
+		const { nightDir, fakeFetch, saved } = setupJob(base, runsDir, targetDir, "checker-guard-ooo", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Guard out-of-scope", files: ["lib/utils.js"] },
 			"test", 10, JSON.stringify({ status: "OK" }));
 
@@ -304,7 +324,7 @@ test("guard: refuses out-of-scope file", async () => {
 
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "gave-up");
@@ -326,7 +346,7 @@ test("gate OK + risk 30: auto-merges", async () => {
 	const jobId = "gate-merge-low";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-gate-low", jobId,
+		const { nightDir, saved, gateResponse } = setupJob(base, runsDir, targetDir, "checker-gate-low", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Low risk merge", files: ["lib/utils.js"] },
 			"test", 30, JSON.stringify({ status: "OK" }));
 
@@ -335,9 +355,15 @@ test("gate OK + risk 30: auto-merges", async () => {
 		runSync(targetDir, "git", ["add", "-A"]);
 		runSync(targetDir, "git", ["commit", "-m", "fix"]);
 
+		const fakeFetch = makeFakeFetchForSha(
+			targetDir,
+			buildGateBody(gateResponse),
+			"[]"
+		);
+
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "merged",
@@ -358,7 +384,7 @@ test("gate OK + risk 60: ready for review only", async () => {
 	const jobId = "gate-rev-high";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-gate-high", jobId,
+		const { nightDir, saved, gateResponse } = setupJob(base, runsDir, targetDir, "checker-gate-high", jobId,
 			{ id: jobId, kind: "issue-fix", title: "High risk review", files: ["lib/utils.js"] },
 			"test", 60, JSON.stringify({ status: "OK" }));
 
@@ -367,9 +393,15 @@ test("gate OK + risk 60: ready for review only", async () => {
 		runSync(targetDir, "git", ["add", "-A"]);
 		runSync(targetDir, "git", ["commit", "-m", "fix"]);
 
+		const fakeFetch = makeFakeFetchForSha(
+			targetDir,
+			buildGateBody(gateResponse),
+			"[]"
+		);
+
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "ready-for-review",
@@ -390,20 +422,24 @@ test("gate ERROR: gives up after send-back", async () => {
 	const jobId = "gate-error";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-gate-err", jobId,
+		const { nightDir, saved, gateResponse } = setupJob(base, runsDir, targetDir, "checker-gate-err", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Gate error", files: ["lib/utils.js"] },
 			"test", 30, JSON.stringify({ status: "ERROR", details: "bug: 3" }));
-
-		saved.SONAR_ISSUES_RESPONSE = JSON.stringify({ issues: [{ message: "Fix this", rule: "javascript:fix-this" }] });
 
 		runSync(targetDir, "git", ["checkout", "-B", `nighttrace/${jobId}`]);
 		writeFileSync(join(targetDir, "lib/utils.js"), "export const ok = true; // modified\n");
 		runSync(targetDir, "git", ["add", "-A"]);
 		runSync(targetDir, "git", ["commit", "-m", "fix"]);
 
+		const fakeFetch = makeFakeFetchForSha(
+			targetDir,
+			buildGateBody(gateResponse),
+			JSON.stringify({ issues: [{ message: "Fix this", rule: "javascript:fix-this" }] })
+		);
+
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "gave-up",
@@ -424,7 +460,7 @@ test("gate NOT_READY: waits for you", async () => {
 	const jobId = "gate-not-ready";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-gate-notready", jobId,
+		const { nightDir, saved, gateResponse } = setupJob(base, runsDir, targetDir, "checker-gate-notready", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Gate not ready", files: ["lib/utils.js"] },
 			"test", 30, JSON.stringify({ status: "NOT_READY" }));
 
@@ -433,9 +469,15 @@ test("gate NOT_READY: waits for you", async () => {
 		runSync(targetDir, "git", ["add", "-A"]);
 		runSync(targetDir, "git", ["commit", "-m", "fix"]);
 
+		const fakeFetch = makeFakeFetchForSha(
+			targetDir,
+			buildGateBody(gateResponse),
+			"[]"
+		);
+
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
 			assert.equal(finalState.jobs[jobId].status, "waits-for-gate",
@@ -456,7 +498,7 @@ test("push: PR number and URL saved in job record", async () => {
 	const jobId = "push-pr-save";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-push", jobId,
+		const { nightDir, saved, gateResponse } = setupJob(base, runsDir, targetDir, "checker-push", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Push test", files: ["lib/utils.js"] },
 			"test", 30, JSON.stringify({ status: "OK" }));
 
@@ -465,9 +507,15 @@ test("push: PR number and URL saved in job record", async () => {
 		runSync(targetDir, "git", ["add", "-A"]);
 		runSync(targetDir, "git", ["commit", "-m", "fix"]);
 
+		const fakeFetch = makeFakeFetchForSha(
+			targetDir,
+			buildGateBody(gateResponse),
+			"[]"
+		);
+
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const jobRecord = JSON.parse(readFileSync(join(nightDir, "jobs", `${jobId}.job.json`), "utf8"));
 			assert.equal(jobRecord.prNumber, 42, `expected PR #42, got ${jobRecord.prNumber}`);
@@ -489,7 +537,7 @@ test("job record has final status (Bug D)", async () => {
 	const jobId = "bug-d";
 
 	try {
-		const { nightDir, saved } = setupJob(base, runsDir, targetDir, "checker-bug-d", jobId,
+		const { nightDir, saved, gateResponse } = setupJob(base, runsDir, targetDir, "checker-bug-d", jobId,
 			{ id: jobId, kind: "issue-fix", title: "Bug D test", files: ["lib/utils.js"] },
 			"test", 30, JSON.stringify({ status: "OK" }));
 
@@ -498,15 +546,180 @@ test("job record has final status (Bug D)", async () => {
 		runSync(targetDir, "git", ["add", "-A"]);
 		runSync(targetDir, "git", ["commit", "-m", "fix"]);
 
+		const fakeFetch = makeFakeFetchForSha(
+			targetDir,
+			buildGateBody(gateResponse),
+			"[]"
+		);
+
 		try {
 			const { createJobsTool } = await import("../dist/agents/jobs.js");
-			await createJobsTool(nightDir).execute({});
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
 
 			const jobRecord = JSON.parse(readFileSync(join(nightDir, "jobs", `${jobId}.job.json`), "utf8"));
 			assert.notEqual(jobRecord.status, "queued",
 				`job record status should not still be queued, got: ${jobRecord.status}`);
 			assert.ok(jobRecord.status === "merged" || jobRecord.status === "already-fixed" || jobRecord.status === "gave-up" || jobRecord.status === "ready-for-review",
 				`expected terminal status, got: ${jobRecord.status}`);
+		} finally {
+			restoreEnv(saved);
+		}
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Test: new commit sha appears → gate OK → merged (risk 30)
+// ---------------------------------------------------------------------------
+test("gate: waits for new sha then merges (risk 30)", async () => {
+	const { base, runsDir, targetDir } = tmpEnv();
+	const jobId = "gate-wait-sha";
+	
+	try {
+		const nightDir = join(runsDir, "checker-gait-wait-sha");
+		const jobsDir = join(nightDir, "jobs");
+		mkdirSync(jobsDir, { recursive: true });
+		
+		writeFileSync(join(jobsDir, `${jobId}.json`), JSON.stringify({
+			id: jobId, kind: "issue-fix", title: "Wait sha test", files: ["lib/utils.js"]
+		}, null, 2));
+		
+		writeFileSync(join(nightDir, "state.json"), JSON.stringify({
+			step: "lead", target: targetDir,
+			jobs: { [jobId]: { id: jobId, kind: "issue-fix", title: "Wait sha test", riskScore: 30,
+				files: ["lib/utils.js"], status: "in-progress", lastStep: "test", attempts: 1 } }
+		}));
+		
+		const fakeTirionMjs = writeFakeTirion(base, jobId);
+		const fakeTirionSh = makeShellWrapper(base, fakeTirionMjs, "fake-tirion.sh");
+		const fakeGhMjs = writeFakeGh(base, jobId);
+		const fakeGhSh = makeShellWrapper(base, fakeGhMjs, "fake-gh.sh");
+		const fakeNpmMjs = join(base, `fake-npm-${jobId}.mjs`);
+		writeFileSync(fakeNpmMjs, "process.exit(0);");
+		const fakeNpmSh = makeShellWrapper(base, fakeNpmMjs, "fake-npm.sh");
+		
+		const saved: Record<string, string | undefined> = {
+			TIRION_BIN: process.env.TIRION_BIN,
+			GH_BIN: process.env.GH_BIN,
+			NPM_BIN: process.env.NPM_BIN,
+			AUTO_MERGE: process.env.AUTO_MERGE,
+			NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
+			NIGHTTRACE_GATE_MAX_MS: process.env.NIGHTTRACE_GATE_MAX_MS,
+			NIGHTTRACE_GATE_POLL_MS: process.env.NIGHTTRACE_GATE_POLL_MS,
+		};
+		process.env.TIRION_BIN = fakeTirionSh;
+		process.env.GH_BIN = fakeGhSh;
+		process.env.NPM_BIN = fakeNpmSh;
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
+		process.env.NIGHTTRACE_GATE_MAX_MS = "300";
+		process.env.NIGHTTRACE_GATE_POLL_MS = "20";
+		
+		runSync(targetDir, "git", ["checkout", "-B", `nighttrace/${jobId}`]);
+		writeFileSync(join(targetDir, "lib/utils.js"), "export const ok = true; // modified\n");
+		runSync(targetDir, "git", ["add", "-A"]);
+		runSync(targetDir, "git", ["commit", "-m", "fix"]);
+		const headSha = runSync(targetDir, "git", ["rev-parse", "HEAD"]).stdout.trim();
+		const oldSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+		let prListIdx = 0;
+		const prList = [
+			{ pullRequests: [{ key: "42", commit: { sha: oldSha } }] },
+			{ pullRequests: [{ key: "42", commit: { sha: oldSha } }] },
+			{ pullRequests: [{ key: "42", commit: { sha: headSha } }] },
+		];
+		const fakeFetch = async (url: string | URL) => {
+			const u = String(url);
+			if (u.includes("/api/issues/")) return { json: async () => ({ issues: [] }) };
+			if (u.includes("/api/project_pull_requests/list")) {
+				const resp = prList[prListIdx] ?? prList[prList.length - 1];
+				prListIdx++;
+				return { json: async () => resp };
+			}
+			return { json: async () => buildGateBody(JSON.stringify({ status: "OK" })) };
+		};
+		
+		try {
+			const { createJobsTool } = await import("../dist/agents/jobs.js");
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
+			
+			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
+			assert.equal(finalState.jobs[jobId].status, "merged",
+				`expected merged after sha appears, got ${finalState.jobs[jobId].status}`);
+		} finally {
+			restoreEnv(saved);
+		}
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Test: new commit sha never appears → waits-for-gate
+// ---------------------------------------------------------------------------
+test("gate: sha never appears → waits-for-gate", async () => {
+	const { base, runsDir, targetDir } = tmpEnv();
+	const jobId = "gate-never-sha";
+	
+	try {
+		const nightDir = join(runsDir, "checker-gate-never-sha");
+		const jobsDir = join(nightDir, "jobs");
+		mkdirSync(jobsDir, { recursive: true });
+		
+		writeFileSync(join(jobsDir, `${jobId}.json`), JSON.stringify({
+			id: jobId, kind: "issue-fix", title: "Never sha test", files: ["lib/utils.js"]
+		}, null, 2));
+		
+		writeFileSync(join(nightDir, "state.json"), JSON.stringify({
+			step: "lead", target: targetDir,
+			jobs: { [jobId]: { id: jobId, kind: "issue-fix", title: "Never sha test", riskScore: 30,
+				files: ["lib/utils.js"], status: "in-progress", lastStep: "test", attempts: 1 } }
+		}));
+		
+		const fakeTirionMjs = writeFakeTirion(base, jobId);
+		const fakeTirionSh = makeShellWrapper(base, fakeTirionMjs, "fake-tirion.sh");
+		const fakeGhMjs = writeFakeGh(base, jobId);
+		const fakeGhSh = makeShellWrapper(base, fakeGhMjs, "fake-gh.sh");
+		const fakeNpmMjs = join(base, `fake-npm-${jobId}.mjs`);
+		writeFileSync(fakeNpmMjs, "process.exit(0);");
+		const fakeNpmSh = makeShellWrapper(base, fakeNpmMjs, "fake-npm.sh");
+		
+		const saved: Record<string, string | undefined> = {
+			TIRION_BIN: process.env.TIRION_BIN,
+			GH_BIN: process.env.GH_BIN,
+			NPM_BIN: process.env.NPM_BIN,
+			AUTO_MERGE: process.env.AUTO_MERGE,
+			NIGHTTRACE_RETRY_WAIT_MS: process.env.NIGHTTRACE_RETRY_WAIT_MS,
+			NIGHTTRACE_GATE_MAX_MS: process.env.NIGHTTRACE_GATE_MAX_MS,
+			NIGHTTRACE_GATE_POLL_MS: process.env.NIGHTTRACE_GATE_POLL_MS,
+		};
+		process.env.TIRION_BIN = fakeTirionSh;
+		process.env.GH_BIN = fakeGhSh;
+		process.env.NPM_BIN = fakeNpmSh;
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "10";
+		process.env.NIGHTTRACE_GATE_MAX_MS = "300";
+		process.env.NIGHTTRACE_GATE_POLL_MS = "20";
+		
+		runSync(targetDir, "git", ["checkout", "-B", `nighttrace/${jobId}`]);
+		writeFileSync(join(targetDir, "lib/utils.js"), "export const ok = true; // modified\n");
+		runSync(targetDir, "git", ["add", "-A"]);
+		runSync(targetDir, "git", ["commit", "-m", "fix"]);
+		
+		const oldSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+		const fakeFetch = async (url: string | URL) => {
+			const u = String(url);
+			if (u.includes("/api/issues/")) return { json: async () => ({ issues: [] }) };
+			if (u.includes("/api/project_pull_requests/list"))
+				return { json: async () => ({ pullRequests: [{ key: "42", commit: { sha: oldSha } }] }) };
+			return { json: async () => buildGateBody(JSON.stringify({ status: "OK" })) };
+		};
+		
+		try {
+			const { createJobsTool } = await import("../dist/agents/jobs.js");
+			await createJobsTool(nightDir, { fetch: fakeFetch }).execute({});
+			
+			const finalState = JSON.parse(readFileSync(join(nightDir, "state.json"), "utf8"));
+			assert.equal(finalState.jobs[jobId].status, "waits-for-gate",
+				`expected waits-for-gate when sha never appears, got ${finalState.jobs[jobId].status}`);
 		} finally {
 			restoreEnv(saved);
 		}

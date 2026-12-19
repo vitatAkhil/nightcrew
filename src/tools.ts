@@ -46,11 +46,18 @@ export function findNpm(): string | undefined {
 }
 
 /** Find the gh binary: GH_BIN first, then search fixed dirs. */
-
-/** Find the gh binary: GH_BIN first, then search fixed dirs. */
 export function findGh(): string | undefined {
   if (process.env.GH_BIN) {
     return process.env.GH_BIN;
   }
   return findTool("gh");
+}
+
+/** Check whether a remote URL points to a fork (vitatAkhil/*). */
+export function isForkRemote(url: string): boolean {
+  return url === "vitatAkhil/node-schedule" ||
+    url === "vitatAkhil/node-schedule.git" ||
+    url === "git@github.com:vitatAkhil/node-schedule" ||
+    url === "git@github.com:vitatAkhil/node-schedule.git" ||
+    url.startsWith("https://github.com/vitatAkhil/");
 }

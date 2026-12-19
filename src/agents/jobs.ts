@@ -287,6 +287,36 @@ async function stepBranch(
 }
 
 /**
+ * Build the tirion command arguments for one round.
+ * Round 1: ["--prompt", "@<prompt file>", "--cd", target, ...].
+ * Later rounds: ["--resume", sessionId, "--prompt", <message>, "--cd", target, ...].
+ */
+export function buildTirionArgs(opts: {
+    promptArg: string;
+    session?: string;
+    target: string;
+    provider: string;
+    model: string;
+    resultFile: string;
+    timeoutSeconds: number;
+}): string[] {
+    const args: string[] = [];
+    if (opts.session) {
+        args.push("--resume", opts.session);
+    }
+    args.push(
+        "--prompt", opts.promptArg,
+        "--cd", opts.target,
+        "--build-provider-profile", opts.provider,
+        "--build-base-model", opts.model,
+        "--format", "result-json",
+        "--result-file", opts.resultFile,
+        "--timeout", String(opts.timeoutSeconds),
+    );
+    return args;
+}
+
+/**
  * Step 2: Fix — run Tirion to implement the change.
  */
 interface TirionRound {
@@ -361,29 +391,18 @@ async function stepFix(
         const remainingSeconds = Math.floor((totalTimeoutMs - (Date.now() - startTime)) / 1000);
 
         // Build the tirion command arguments as a list
-        const args: string[] = [
-            "--prompt", `@${promptPath}`,
-            "--cd", target,
-            "--build-provider-profile", modelProvider,
-            "--build-base-model", modelName,
-            "--format", "result-json",
-            "--result-file", resultFile,
-            "--timeout", String(remainingSeconds),
-        ];
-
-        // If we have a session id from a previous round, resume it
-        if (currentSessionId) {
-            args.splice(1, 0, "--resume", currentSessionId);
-            // Override prompt for resume
-            const resumeIdx = args.indexOf("--prompt");
-            if (resumeIdx >= 0) {
-                if (promptOverride) {
-                    args[resumeIdx + 1] = promptOverride;
-                } else {
-                    args[resumeIdx + 1] = "Continue with the job now, using tools. When it is finished and npm test passes, answer JOB DONE.";
-                }
-            }
-        }
+        const promptArg = currentSessionId
+            ? (promptOverride ?? "Continue with the job now, using tools. When it is finished and npm test passes, answer JOB DONE.")
+            : `@${promptPath}`;
+        const args = buildTirionArgs({
+            promptArg,
+            session: currentSessionId,
+            target,
+            provider: modelProvider,
+            model: modelName,
+            resultFile,
+            timeoutSeconds: remainingSeconds,
+        });
 
         await appendLog("Fixer", `${job.id}: round ${round}`);
 
@@ -430,7 +449,22 @@ async function stepFix(
         if (exitCode === 143) {
             return { ok: false, error: "timeout", rounds };
         }
-        if (exitCode !== 0 && exitCode !== 75) {
+        // Exit 2 (usage error) cannot be fixed by retrying
+        if (exitCode === 2) {
+            return { ok: false, error: `Tirion exit ${exitCode}`, rounds };
+        }
+        // Exit 1 (runtime/stream error): if we got a session id, resume from it
+        if (exitCode === 1 && currentSessionId) {
+            try {
+                const resultContent = JSON.parse(readFileSync(resultFile, "utf8"));
+                const errLine = (resultContent.error || "").split("\n")[0];
+                await appendLog("Fixer", `${job.id}: exit code 1 (${errLine}), resuming`);
+                // continue to next round
+            } catch {
+                // no result file at all — continue if more rounds
+            }
+        }
+        if (exitCode !== 0 && exitCode !== 75 && exitCode !== 1) {
             return { ok: false, error: `Tirion exit ${exitCode}`, rounds };
         }
     }

@@ -237,6 +237,37 @@ if (BEHAVIOR === "slow-fix") {
   process.exit(0);
 }
 
+// exit1-then-done: round 1 exits 1 with error in result, round 2+ succeeds
+if (BEHAVIOR === "exit1-then-done") {
+  if (attempts === 1) {
+    setResult(JSON.stringify({
+      session_id: "fake-sess-" + attempts,
+      exit_code: 1,
+      final_text: "",
+      error: "provider stream failed: XML syntax error on line 23: unexpected EOF; try again",
+      tools: { calls: [] }
+    }));
+    process.exit(1);
+  }
+  setResult(SUCCESS);
+  process.exit(0);
+}
+
+// no-done-then-done: round 1 no JOB DONE, round 2+ succeeds with JOB DONE
+if (BEHAVIOR === "no-done-then-done") {
+  if (attempts === 1) {
+    setResult(JSON.stringify({
+      session_id: "fake-sess-" + attempts,
+      exit_code: 0,
+      final_text: "Working on it...",
+      tools: { calls: [] }
+    }));
+    process.exit(0);
+  }
+  setResult(SUCCESS);
+  process.exit(0);
+}
+
 // default: just succeed
 setResult(SUCCESS);
 process.exit(0);
@@ -914,6 +945,346 @@ test("Fixer: reads card as <id>.json", async () => {
 			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
 
 		}
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Resume args: buildTirionArgs puts --resume before --prompt with correct values
+// ---------------------------------------------------------------------------
+test("buildTirionArgs: round 1 args", async () => {
+	const { buildTirionArgs } = await import("../dist/agents/jobs.js");
+	const args = buildTirionArgs({
+		promptArg: "@/tmp/prompt.txt",
+		target: "/tmp/target",
+		provider: "ollama",
+		model: "qwen3-coder",
+		resultFile: "/tmp/result.json",
+		timeoutSeconds: 1800,
+	});
+	assert.equal(args[0], "--prompt");
+	assert.equal(args[1], "@/tmp/prompt.txt");
+	assert.equal(args[2], "--cd");
+	assert.equal(args[3], "/tmp/target");
+	assert.ok(!args.includes("--resume"), "round 1 must not have --resume");
+	// Each flag is followed by its value (even indices are flags, odd are values)
+	for (let i = 0; i < args.length; i += 2) {
+		assert.ok(args[i].startsWith("--"), `args[${i}] should be a flag`);
+		assert.ok(!args[i + 1].startsWith("--"), `args[${i + 1}] should be a value, not a flag`);
+	}
+});
+
+test("buildTirionArgs: resume args", async () => {
+	const { buildTirionArgs } = await import("../dist/agents/jobs.js");
+	const args = buildTirionArgs({
+		promptArg: "Continue with the job now.",
+		session: "sess-abc123",
+		target: "/tmp/target",
+		provider: "ollama",
+		model: "qwen3-coder",
+		resultFile: "/tmp/result.json",
+		timeoutSeconds: 1800,
+	});
+	// --resume comes first
+	assert.equal(args[0], "--resume");
+	assert.equal(args[1], "sess-abc123");
+	// --prompt follows with its value
+	assert.equal(args[2], "--prompt");
+	assert.equal(args[3], "Continue with the job now.");
+	// Each flag is followed by its value
+	for (let i = 0; i < args.length; i += 2) {
+		assert.ok(args[i].startsWith("--"), `args[${i}] should be a flag`);
+		assert.ok(!args[i + 1].startsWith("--"), `args[${i + 1}] should be a value, not a flag`);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Exit 1 resume: round 1 exits 1 with error in result, round 2 succeeds
+// ---------------------------------------------------------------------------
+test("Fixer: exit 1 in round 1 resumes in round 2", async () => {
+	const { base, runsDir, targetDir } = tmpEnv();
+	const nightName = "fixer-test-exit1-resume";
+	const nightDir = join(runsDir, nightName);
+	mkdirSync(nightDir, { recursive: true });
+	const jobsDir = join(nightDir, "jobs");
+	mkdirSync(jobsDir, { recursive: true });
+
+	try {
+		const fakeMjs = writeFakeTirion(base, "exit1-then-done");
+		const fakeSh = join(base, "fake-tirion.sh");
+		writeFileSync(fakeSh, `#!/bin/sh\nexec node "${fakeMjs}" "$@"\n`);
+		runSync(base, "chmod", ["+x", fakeSh]);
+
+		writeFileSync(
+			join(jobsDir, "test-exit1.json"),
+			JSON.stringify({
+				id: "test-exit1",
+				kind: "issue-fix",
+				title: "Exit 1 resume test",
+				files: ["package.json"],
+				done: "Tests pass",
+				checks: ["npm test"],
+				instructions: "Make a small change.",
+			}, null, 2)
+		);
+
+		writeFileSync(
+			join(nightDir, "state.json"),
+			JSON.stringify({
+				step: "lead",
+				target: targetDir,
+				jobs: {
+					"test-exit1": {
+						id: "test-exit1",
+						kind: "issue-fix",
+						title: "Exit 1 resume test",
+						status: "queued",
+						lastStep: "",
+						attempts: 0,
+					},
+				},
+			})
+		);
+
+		const { createJobsTool } = await import("../dist/agents/jobs.js");
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
+
+		const origTirionBin = process.env.TIRION_BIN;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
+
+		process.env.TIRION_BIN = fakeSh;
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
+
+		try {
+			await jobsTool.execute({});
+
+			// Check log contains exit 1 resume message
+			const logPath = join(runsDir, "night-shift.log");
+			if (existsSync(logPath)) {
+				const log = readFileSync(logPath, "utf8");
+				assert.ok(
+					log.includes("exit code 1") && log.includes("resuming"),
+					`log should contain exit code 1 resuming message, got:\n${log.slice(-2000)}`
+				);
+			}
+		} finally {
+			process.env.TIRION_BIN = origTirionBin;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
+
+		}
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Multi-round: round 1 no JOB DONE, round 2 JOB DONE with resume
+// ---------------------------------------------------------------------------
+test("Fixer: round 1 no JOB DONE, round 2 JOB DONE with resume", async () => {
+	const { base, runsDir, targetDir } = tmpEnv();
+	const nightName = "fixer-test-multi-round";
+	const nightDir = join(runsDir, nightName);
+	mkdirSync(nightDir, { recursive: true });
+	const jobsDir = join(nightDir, "jobs");
+	mkdirSync(jobsDir, { recursive: true });
+
+	try {
+		const fakeMjs = writeFakeTirion(base, "no-done-then-done");
+		const fakeSh = join(base, "fake-tirion.sh");
+		writeFileSync(fakeSh, `#!/bin/sh\nexec node "${fakeMjs}" "$@"\n`);
+		runSync(base, "chmod", ["+x", fakeSh]);
+
+		writeFileSync(
+			join(jobsDir, "test-multi-round.json"),
+			JSON.stringify({
+				id: "test-multi-round",
+				kind: "issue-fix",
+				title: "Multi-round test",
+				files: ["package.json"],
+				done: "Tests pass",
+				checks: ["npm test"],
+				instructions: "Make a small change.",
+			}, null, 2)
+		);
+
+		writeFileSync(
+			join(nightDir, "state.json"),
+			JSON.stringify({
+				step: "lead",
+				target: targetDir,
+				jobs: {
+					"test-multi-round": {
+						id: "test-multi-round",
+						kind: "issue-fix",
+						title: "Multi-round test",
+						status: "queued",
+						lastStep: "",
+						attempts: 0,
+					},
+				},
+			})
+		);
+
+		const { createJobsTool } = await import("../dist/agents/jobs.js");
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
+
+		const origTirionBin = process.env.TIRION_BIN;
+		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
+
+		process.env.TIRION_BIN = fakeSh;
+		process.env.NIGHTTRACE_RETRY_WAIT_MS = "100";
+
+		try {
+			await jobsTool.execute({});
+
+			// Check that round 2 result file exists
+			const round2File = join(jobsDir, "test-multi-round.tirion.2.json");
+			assert.ok(existsSync(round2File), "round 2 result file should exist");
+
+			// Check round 1 did not have JOB DONE
+			const round1File = join(jobsDir, "test-multi-round.tirion.1.json");
+			if (existsSync(round1File)) {
+				const r1 = JSON.parse(readFileSync(round1File, "utf8"));
+				assert.ok(!r1.final_text.includes("JOB DONE"), "round 1 should not have JOB DONE");
+			}
+		} finally {
+			process.env.TIRION_BIN = origTirionBin;
+			process.env.NIGHTTRACE_RETRY_WAIT_MS = origRetryWait;
+
+		}
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Fork check: non-fork origin causes jobs to give up
+// ---------------------------------------------------------------------------
+test("createJobsTool: non-fork origin gives up jobs", async () => {
+	const { base, runsDir, targetDir } = tmpEnv();
+	const nightName = "fixer-test-fork-check";
+	const nightDir = join(runsDir, nightName);
+	mkdirSync(nightDir, { recursive: true });
+	const jobsDir = join(nightDir, "jobs");
+	mkdirSync(jobsDir, { recursive: true });
+
+	try {
+		// Override origin to be non-fork
+		runSync(targetDir, "git", ["config", "remote.origin.url", "https://github.com/node-schedule/node-schedule.git"]);
+		runSync(targetDir, "git", ["config", `url.${targetDir}.insteadOf`, "https://github.com/vitatAkhil/node-schedule.git"]);
+
+		writeFileSync(
+			join(jobsDir, "test-fork.json"),
+			JSON.stringify({
+				id: "test-fork",
+				kind: "issue-fix",
+				title: "Fork check test",
+				files: ["package.json"],
+				done: "Tests pass",
+				checks: ["npm test"],
+				instructions: "Make a small change.",
+			}, null, 2)
+		);
+
+		writeFileSync(
+			join(nightDir, "state.json"),
+			JSON.stringify({
+				step: "lead",
+				target: targetDir,
+				jobs: {
+					"test-fork": {
+						id: "test-fork",
+						kind: "issue-fix",
+						title: "Fork check test",
+						status: "queued",
+						lastStep: "",
+						attempts: 0,
+					},
+				},
+			})
+		);
+
+		const { createJobsTool } = await import("../dist/agents/jobs.js");
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
+
+		try {
+			const result = await jobsTool.execute({});
+			assert.equal(result.status, "fork-check-failed");
+
+			const finalState = readState(nightDir);
+			assert.equal(finalState.jobs["test-fork"].status, "gave-up");
+			assert.ok(
+				finalState.jobs["test-fork"].gaveUpReason?.includes("is not the fork"),
+				`gave up reason should mention fork: ${finalState.jobs["test-fork"].gaveUpReason}`
+			);
+		} finally {
+			// Reset origin
+			runSync(targetDir, "git", ["config", "remote.origin.url", "https://github.com/vitatAkhil/node-schedule.git"]);
+		}
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// Fork check: no origin at all gives up jobs
+// ---------------------------------------------------------------------------
+test("createJobsTool: no origin gives up jobs", async () => {
+	const { base, runsDir, targetDir } = tmpEnv();
+	const nightName = "fixer-test-no-origin";
+	const nightDir = join(runsDir, nightName);
+	mkdirSync(nightDir, { recursive: true });
+	const jobsDir = join(nightDir, "jobs");
+	mkdirSync(jobsDir, { recursive: true });
+
+	try {
+		// Remove origin entirely
+		runSync(targetDir, "git", ["remote", "remove", "origin"]);
+
+		writeFileSync(
+			join(jobsDir, "test-no-origin.json"),
+			JSON.stringify({
+				id: "test-no-origin",
+				kind: "issue-fix",
+				title: "No origin test",
+				files: ["package.json"],
+				done: "Tests pass",
+				checks: ["npm test"],
+				instructions: "Make a small change.",
+			}, null, 2)
+		);
+
+		writeFileSync(
+			join(nightDir, "state.json"),
+			JSON.stringify({
+				step: "lead",
+				target: targetDir,
+				jobs: {
+					"test-no-origin": {
+						id: "test-no-origin",
+						kind: "issue-fix",
+						title: "No origin test",
+						status: "queued",
+						lastStep: "",
+						attempts: 0,
+					},
+				},
+			})
+		);
+
+		const { createJobsTool } = await import("../dist/agents/jobs.js");
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
+
+		const result = await jobsTool.execute({});
+		assert.equal(result.status, "fork-check-failed");
+
+		const finalState = readState(nightDir);
+		assert.equal(finalState.jobs["test-no-origin"].status, "gave-up");
+		assert.ok(
+			finalState.jobs["test-no-origin"].gaveUpReason?.includes("origin none"),
+			`gave up reason should mention origin none: ${finalState.jobs["test-no-origin"].gaveUpReason}`
+		);
 	} finally {
 		cleanup(base);
 	}

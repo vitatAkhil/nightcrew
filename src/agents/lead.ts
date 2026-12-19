@@ -200,6 +200,14 @@ function jobIdForFlakyTest(name: string): string {
 }
 
 /**
+ * Check if a SonarQube issue file is within scope (lib/ or test/).
+ */
+export function isSonarIssueInScope(file?: string): boolean {
+	if (!file) return false;
+	return file.startsWith("lib/") || file.startsWith("test/");
+}
+
+/**
  * Load finished job ids from all previous nights and the current night's
  * state.json.  Any job whose card exists with a status other than "queued"
  * is treated as already processed and excluded.
@@ -368,9 +376,14 @@ export function createLeadTool(nightDir: string) {
 			}
 
 			// SonarQube issues
+			const needsPerson: { key: string; file?: string; message: string }[] = [];
 			for (const issue of scoutData.sonarQubeIssues ?? []) {
 				const id = jobIdForSonarIssue(issue.key);
 				if (finishedIds.has(id)) continue;
+				if (!isSonarIssueInScope(issue.file)) {
+					needsPerson.push({ key: issue.key, file: issue.file, message: issue.message });
+					continue;
+				}
 				candidates.push({
 					id,
 					kind: "issue-fix",
@@ -378,6 +391,12 @@ export function createLeadTool(nightDir: string) {
 					riskScore: scoreSonarIssue(issue, "."),
 					reason: `SonarQube issue ${issue.key}`,
 				});
+			}
+
+			// If there were issues outside scope, log and write them to needs-person.json
+			if (needsPerson.length > 0) {
+				await appendLog("Lead", `skipped ${needsPerson.length} SonarQube issue(s) outside lib/ and test/; a person must fix them`);
+				writeFileSync(`${nightDir}/needs-person.json`, JSON.stringify(needsPerson, null, 2));
 			}
 
 			// Sort by risk score (lowest first)

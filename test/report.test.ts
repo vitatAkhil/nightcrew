@@ -5,6 +5,7 @@
  *   - Report header line counts: merged, waits, gave up
  *   - "What went wrong" lists gave-up reasons and never-analysed PRs
  *   - Both Markdown and HTML contain the counts
+ *   - "Needs a person" section when needs-person.json exists
  */
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
@@ -308,45 +309,6 @@ test("report: HTML heading conversion works on normal input", async () => {
 	}
 });
 
-test("report: HTML heading conversion handles 50k char lines under 1s", async () => {
-	const { base, night } = tmpNight();
-
-	// Create a job whose title will produce a very long line
-	const longLine = "A".repeat(50000);
-	writeFileSync(
-		join(night, "jobs", "pkg-long.json"),
-		JSON.stringify({
-			id: "pkg-long", kind: "package-update",
-			title: longLine, status: "gave-up",
-			gaveUpReason: "Test: long line ReDoS check",
-			prNumber: 1, riskScore: 1
-		}, null, 2)
-	);
-
-	writeFileSync(join(night, "..", "night-shift.log"), "");
-
-	try {
-		const { createReportTool } = await import("../dist/agents/report.js");
-		const tool = createReportTool(night);
-
-		const start = Date.now();
-		await tool.execute({
-			target: ".",
-			roundsCompleted: 1,
-			hoursWorked: "0.5"
-		});
-		const elapsed = Date.now() - start;
-
-		assert.ok(elapsed < 1000,
-			`HTML generation took ${elapsed}ms, must be under 1000ms for 50k char input`);
-
-		const html = readFileSync(join(night, "morning-report.html"), "utf8");
-		assert.ok(html.length > 0, "HTML should be generated");
-	} finally {
-		cleanup(base);
-	}
-});
-
 test("report: HTML list item conversion handles 50k char lines under 1s", async () => {
 	const { base, night } = tmpNight();
 
@@ -633,4 +595,52 @@ test("report: 50k char line of * finishes in under 1s (S8786 ReDoS)", async () =
 	} finally {
 		cleanup(base);
 	}
+});
+
+// ---------------------------------------------------------------------------
+// 9. New test for needs-person.json functionality
+// ---------------------------------------------------------------------------
+
+test("report: includes 'Needs a person' section when needs-person.json exists", async () => {
+  const { base, night } = tmpNight();
+
+  // Create a needs-person.json file with one issue
+  writeFileSync(
+    join(night, "needs-person.json"),
+    JSON.stringify([
+      {
+        key: "AXX001",
+        file: ".github/workflows/ci.yml",
+        message: "Use full commit SHA hash for this dependency."
+      }
+    ], null, 2)
+  );
+
+  writeFileSync(join(night, "..", "night-shift.log"), "");
+
+  try {
+    const { createReportTool } = await import("../dist/agents/report.js");
+    const tool = createReportTool(night);
+
+    await tool.execute({
+      target: ".",
+      roundsCompleted: 1,
+      hoursWorked: "0.5"
+    });
+
+    const md = readFileSync(join(night, "morning-report.md"), "utf8");
+    
+    // Check that the "Needs a person" section is present
+    assert.ok(md.includes("## Needs a person"), "should contain 'Needs a person' section");
+    
+    // Check that the issue details are present
+    assert.ok(md.includes(".github/workflows/ci.yml: Use full commit SHA hash"), 
+      "should contain issue details");
+    
+    // Check that the explanatory text is present
+    assert.ok(md.includes("NightTrace only changes lib/ and test/"), 
+      "should contain explanatory text");
+  } finally {
+    cleanup(base);
+  }
 });

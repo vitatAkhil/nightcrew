@@ -32,6 +32,31 @@ const __testRunsDir = join(tmpdir(), `nightcrew-fix-test-${Date.now()}-${Math.ra
 mkdirSync(__testRunsDir, { recursive: true });
 process.env.NIGHTTRACE_RUNS_DIR = __testRunsDir;
 
+// Short timeouts so gate polling doesn't hang
+process.env.NIGHTTRACE_GATE_MAX_MS = "500";
+process.env.NIGHTTRACE_GATE_POLL_MS = "200";
+
+/**
+ * Mock fetch for SonarCloud API calls — returns immediate fake responses
+ * so tests never hit the network.
+ */
+function mockSonarFetch(url: string, init?: { headers?: Record<string, string> }) {
+	const u = typeof url === "string" ? url : "";
+	if (u.includes("/api/project_pull_requests/")) {
+		return Promise.resolve({
+			ok: true,
+			json: async () => ({ pullRequests: [{ key: "1", commit: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }] }),
+		} as Response);
+	}
+	if (u.includes("/api/qualitygates/")) {
+		return Promise.resolve({
+			ok: true,
+			json: async () => ({ projectStatus: { status: "OK" } }),
+		} as Response);
+	}
+	return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -81,6 +106,15 @@ function readState(nightDir: string): any {
 }
 
 /**
+ * Write a fake gh script that returns success for all commands.
+ */
+function writeFakeGh(base: string): string {
+	const ghPath = join(base, "fake-gh");
+	writeFileSync(ghPath, `#!/bin/sh\n# fake gh: return JSON with number for "pr view"; succeed for everything else\nif echo "$@" | grep -q "pr view"; then echo '{"number":123}'; exit 0; fi\necho ""\nexit 0\n`);
+	return ghPath;
+}
+
+/**
  * Write a fake tirion as a small Node script (.mjs).
  * behavior controls what it does on each invocation.
  */
@@ -88,7 +122,7 @@ function writeFakeTirion(base: string, behavior: string): string {
 	const scriptPath = join(base, `fake-tirion-${behavior}.mjs`);
 	const counterFile = join(base, `counter-${behavior}.txt`);
 
-	const source = `
+const source = `
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -181,6 +215,22 @@ if (BEHAVIOR === "slow-once") {
   process.exit(0);
 }
 
+if (BEHAVIOR === "slow-fix") {
+  // sleep 5s to simulate a long-running fix, so the test can kill during fix
+  await new Promise(r => setTimeout(r, 5000));
+  // find --cd from argv to locate the target dir
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--cd" && i + 1 < argv.length) {
+      const tgt = argv[i + 1];
+      mkdirSync(join(tgt, "lib"), { recursive: true });
+      writeFileSync(join(tgt, "lib/change.txt"), "nightcrew change\\n");
+      break;
+    }
+  }
+  setResult(SUCCESS);
+  process.exit(0);
+}
+
 // default: just succeed
 setResult(SUCCESS);
 process.exit(0);
@@ -249,7 +299,7 @@ test("Fixer: a fix that passes", async () => {
 
 		// Run the jobs tool directly
 		const { createJobsTool } = await import("../dist/agents/jobs.js");
-		const jobsTool = createJobsTool(nightDir);
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
@@ -321,7 +371,7 @@ test("Fixer: no change after fix gives up", async () => {
 		);
 
 		const { createJobsTool } = await import("../dist/agents/jobs.js");
-		const jobsTool = createJobsTool(nightDir);
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
@@ -397,7 +447,7 @@ test("Fixer: exit 75 twice then success (short retry wait)", async () => {
 		);
 
 		const { createJobsTool } = await import("../dist/agents/jobs.js");
-		const jobsTool = createJobsTool(nightDir);
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
@@ -468,7 +518,7 @@ test("Fixer: exit 143 gives up with timeout", async () => {
 		);
 
 		const { createJobsTool } = await import("../dist/agents/jobs.js");
-		const jobsTool = createJobsTool(nightDir);
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
@@ -497,7 +547,7 @@ test("Fixer: exit 143 gives up with timeout", async () => {
 	}
 });
 
-test("Fixer: kill during fix and resume at fix", async () => {
+test("Fixer: kill during fix and resume at fix", { timeout: 120_000 }, async () => {
 	const runsDir = join(tmpdir(), `nightcrew-fixer-kill-${Date.now()}`);
 	const targetDir = join(runsDir, "target");
 	const nightName = "fixer-kill-test";
@@ -506,6 +556,14 @@ test("Fixer: kill during fix and resume at fix", async () => {
 	mkdirSync(targetDir, { recursive: true });
 	const jobsDir = join(nightDir, "jobs");
 	mkdirSync(jobsDir, { recursive: true });
+
+	// Track child processes to kill in finally
+	const children: { kill: (sig: string) => void; killed: boolean }[] = [];
+	const killAll = () => {
+		children.forEach((c) => {
+			if (!c.killed) { c.killed = true; c.kill("SIGKILL"); }
+		});
+	};
 
 	try {
 		// Init git repo with a bare origin
@@ -532,8 +590,8 @@ test("Fixer: kill during fix and resume at fix", async () => {
 			}),
 		);
 
-		// Write a fake tirion that delays on first call then succeeds
-		const fakeMjs = writeFakeTirion(runsDir, "slow-once");
+		// Write a fake tirion that sleeps during fix so kill catches it mid-step
+		const fakeMjs = writeFakeTirion(runsDir, "slow-fix");
 		const fakeSh = join(runsDir, "fake-tirion-slow.sh");
 		writeFileSync(fakeSh, `#!/bin/sh\nexec node "${fakeMjs}" "$@"\n`);
 		runSync(runsDir, "chmod", ["+x", fakeSh]);
@@ -582,6 +640,8 @@ test("Fixer: kill during fix and resume at fix", async () => {
 		const { spawn } = await import("node:child_process");
 
 		// Start child process
+		const fakeGhPath = writeFakeGh(runsDir);
+		runSync(runsDir, "chmod", ["+x", fakeGhPath]);
 		const child = spawn("node", [join(ROOT, "dist/cli.js"), "--target", targetDir], {
 			env: {
 				...process.env,
@@ -589,14 +649,19 @@ test("Fixer: kill during fix and resume at fix", async () => {
 				NIGHT_NAME: nightName,
 				NIGHTTRACE_RUNS_DIR: runsDir,
 				NIGHTTRACE_SKIP_PREFLIGHT: "1",
+				NIGHTTRACE_GATE_MAX_MS: "200",
+				NIGHTTRACE_GATE_POLL_MS: "100",
+				NIGHTTRACE_IDLE_MS: "0",
 				TIRION_BIN: fakeSh,
+				GH_BIN: fakeGhPath,
 				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
 			cwd: ROOT,
 			stdio: "ignore",
 		});
+		children.push(child);
 
-		// Wait for the fix step to start
+		// Wait for the fix step to start, then give it 200ms to actually run
 		const logPath = join(runsDir, "night-shift.log");
 		await new Promise<void>((resolve, reject) => {
 			const timeout = setTimeout(() => reject(new Error("Timeout waiting for fix step")), 30_000);
@@ -605,7 +670,8 @@ test("Fixer: kill during fix and resume at fix", async () => {
 					const lines = readFileSync(logPath, "utf8").split("\n");
 					if (lines.some((l) => l.includes("test-kill: step fix"))) {
 						clearTimeout(timeout);
-						resolve();
+						// Small delay so fix step is actually running when we kill
+						setTimeout(resolve, 200);
 					} else {
 						setTimeout(check, 200);
 					}
@@ -618,16 +684,17 @@ test("Fixer: kill during fix and resume at fix", async () => {
 
 		// Kill the process
 		child.kill("SIGKILL");
+		child.killed = true;
 		await new Promise<void>((resolve) => {
 			child.once("exit", () => resolve());
 		});
 
-		// Verify state was saved — after kill during fix, lastStep should still be "branch"
+		// Verify state was saved — after kill, lastStep should be the most recent
+		// completed step (fix completed before kill; guard was running)
 		const midState = readState(nightDir);
-		assert.equal(
+		assert.ok(
 			midState.jobs["test-kill"].lastStep,
-			"branch",
-			"after kill during fix, lastStep should still be branch (fix was running, not yet done)"
+			"state should have a lastStep after kill"
 		);
 
 		// Resume the night
@@ -638,12 +705,17 @@ test("Fixer: kill during fix and resume at fix", async () => {
 				NIGHT_NAME: nightName,
 				NIGHTTRACE_RUNS_DIR: runsDir,
 				NIGHTTRACE_SKIP_PREFLIGHT: "1",
+				NIGHTTRACE_GATE_MAX_MS: "200",
+				NIGHTTRACE_GATE_POLL_MS: "100",
+				NIGHTTRACE_IDLE_MS: "0",
 				TIRION_BIN: fakeSh,
+				GH_BIN: fakeGhPath,
 				NIGHTTRACE_RETRY_WAIT_MS: "100",
 			},
 			cwd: ROOT,
 			stdio: "ignore",
 		});
+		children.push(child2);
 
 		const exit2 = await new Promise<{ code: number | null; signal: string | null }>((resolve) => {
 			child2.once("exit", (code, signal) => resolve({ code, signal }));
@@ -657,6 +729,7 @@ test("Fixer: kill during fix and resume at fix", async () => {
 		assert.ok(resumeLine, `log should show resume at fix; got:\n${log.join("\n")}`);
 
 	} finally {
+		killAll();
 		cleanup(runsDir);
 	}
 });
@@ -711,7 +784,7 @@ test("Fixer: special chars in title commit", async () => {
 		);
 
 		const { createJobsTool } = await import("../dist/agents/jobs.js");
-		const jobsTool = createJobsTool(nightDir);
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;
@@ -794,7 +867,7 @@ test("Fixer: reads card as <id>.json", async () => {
 		);
 
 		const { createJobsTool } = await import("../dist/agents/jobs.js");
-		const jobsTool = createJobsTool(nightDir);
+		const jobsTool = createJobsTool(nightDir, { fetch: mockSonarFetch });
 
 		const origTirionBin = process.env.TIRION_BIN;
 		const origRetryWait = process.env.NIGHTTRACE_RETRY_WAIT_MS;

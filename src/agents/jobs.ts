@@ -81,6 +81,11 @@ function getSonarToken(): string | undefined {
     return process.env.SONAR_TOKEN;
 }
 
+/** Get the SonarQube host URL (default: sonarcloud.io). */
+function getSonarHost(): string {
+    return process.env.SONAR_HOST_URL ?? "https://sonarcloud.io";
+}
+
 /** Get the model provider from env. */
 function getModelProvider(): string {
     return process.env.MODEL_PROVIDER ?? "ollama";
@@ -179,7 +184,8 @@ export async function pollSonarGate(
     fetchFn?: typeof fetch
 ): Promise<{ status: "OK" | "ERROR" | "NOT_READY"; details?: string; notFound?: boolean }> {
     const f = fetchFn ?? fetch;
-    const url = `https://sonarcloud.io/api/qualitygates/project_status?projectKey=${sonarProjectKey}&pullRequest=${prNumber}`;
+    const host = getSonarHost();
+    const url = `${host}/api/qualitygates/project_status?projectKey=${sonarProjectKey}&pullRequest=${prNumber}`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
     if (token) {
@@ -193,7 +199,11 @@ export async function pollSonarGate(
 
     while (Date.now() < endTime) {
         try {
-            const resp = await f(url, { headers });
+            // Bound per-fetch timeout to remaining poll budget so unreachable
+            // hosts don't burn the whole gate window on a single request.
+            const remaining = endTime - Date.now();
+            const fetchTimeout = Math.min(10_000, Math.max(0, remaining));
+            const resp = await f(url, { headers, signal: AbortSignal.timeout(fetchTimeout) });
             const body = await resp.json() as any;
             const gateStatus = body.projectStatus?.status;
             if (gateStatus === "OK") {
@@ -231,7 +241,8 @@ export async function fetchSonarIssues(
     fetchFn?: typeof fetch
 ): Promise<string[]> {
     const f = fetchFn ?? fetch;
-    const url = `https://sonarcloud.io/api/issues/search?componentKeys=${sonarProjectKey}&pullRequest=${prNumber}&resolved=false`;
+    const host = getSonarHost();
+    const url = `${host}/api/issues/search?componentKeys=${sonarProjectKey}&pullRequest=${prNumber}&resolved=false`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
     if (token) {
@@ -239,7 +250,7 @@ export async function fetchSonarIssues(
     }
 
     try {
-        const resp = await f(url, { headers });
+        const resp = await f(url, { headers, signal: AbortSignal.timeout(5_000) });
         const body = await resp.json() as any;
         return (body.issues || []).map((i: any) => `${i.message} (${i.rule})`);
     } catch {
@@ -700,7 +711,8 @@ async function waitForNewCommit(
     pollMs: number,
     fetchFn: typeof fetch
 ): Promise<boolean> {
-    const url = `https://sonarcloud.io/api/project_pull_requests/list?project=${sonarProjectKey}`;
+    const host = getSonarHost();
+    const url = `${host}/api/project_pull_requests/list?project=${sonarProjectKey}`;
     const headers: Record<string, string> = { "Accept": "application/json" };
     const token = getSonarToken();
     if (token) {

@@ -59,5 +59,5 @@ export function isForkRemote(url: string): boolean {
     url === "vitatAkhil/node-schedule.git" ||
     url === "git@github.com:vitatAkhil/node-schedule" ||
     url === "git@github.com:vitatAkhil/node-schedule.git" ||
-    url.startsWith("https://github.com/vitatAkhil/");
+    url.startsWith("https://github.com/vitatAkhil/node-schedule");
 }

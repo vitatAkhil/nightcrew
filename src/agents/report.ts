@@ -73,10 +73,13 @@ interface JobRecord {
 	prUrl?: string;
 	gaveUpReason?: string;
 	testResultsData?: TestResultItem[];
+	testResults?: TestResultItem[];
 	gateResult?: string;
 	tirionRounds?: number;
 	tirionTime?: number;
 	lastTirionMessage?: string;
+	omegaResults?: { durationMs?: number }[];
+	omegaTirionResults?: { durationMs?: number }[];
 }
 
 interface TestResultItem {
@@ -89,11 +92,36 @@ function collectJobs(nightDir: string): JobRecord[] {
 	const jobsDir = `${nightDir}/jobs`;
 	if (!existsSync(jobsDir)) return [];
 	const results: JobRecord[] = [];
+	const seenIds = new Set<string>();
 	for (const f of readdirSync(jobsDir)) {
+		// Skip files whose name contains ".tirion."
+		if (f.includes(".tirion.")) continue;
+		
+		// Only process JSON files
 		if (!f.endsWith(".json")) continue;
+		
 		try {
 			const record = JSON.parse(readFileSync(`${jobsDir}/${f}`, "utf8"));
-			results.push(record as JobRecord);
+			
+			// Skip records without a status field
+			if (record.status === undefined) continue;
+			
+			// If we've already seen this job id, prefer the .job.json file
+			if (seenIds.has(record.id)) {
+				const existingIndex = results.findIndex(r => r.id === record.id);
+				if (existingIndex !== -1) {
+					// Only replace if the current file is a .job.json and the existing one isn't
+					const existingFileIsJob = results[existingIndex].id + ".job.json" === f;
+					const currentFileIsJob = f.endsWith(".job.json");
+					if (currentFileIsJob && !existingFileIsJob) {
+						// Replace the existing record with this one
+						results[existingIndex] = record as JobRecord;
+					}
+				}
+			} else {
+				seenIds.add(record.id);
+				results.push(record as JobRecord);
+			}
 		} catch {
 			// skip malformed
 		}
@@ -172,6 +200,33 @@ function buildMarkdown(
 		totalTirionRounds += j.tirionRounds ?? 0;
 	}
 
+	// Count Tirion rounds from .tirion.N.json files in jobs directory
+	const jobsDir = `${nightDir}/jobs`;
+	if (existsSync(jobsDir)) {
+		for (const f of readdirSync(jobsDir)) {
+			if (/\.tirion\.\d+\.json$/.test(f)) {
+				totalTirionRounds++;
+			}
+		}
+	}
+
+	// Calculate Tirion time from omegaResults or omegaTirionResults arrays
+	for (const j of jobs) {
+		if (j.omegaResults && Array.isArray(j.omegaResults)) {
+			for (const result of j.omegaResults) {
+				if (typeof result.durationMs === 'number') {
+					totalTirionTime += result.durationMs;
+				}
+			}
+		} else if (j.omegaTirionResults && Array.isArray(j.omegaTirionResults)) {
+			for (const result of j.omegaTirionResults) {
+				if (typeof result.durationMs === 'number') {
+					totalTirionTime += result.durationMs;
+				}
+			}
+		}
+	}
+
 	const targetRepo = process.env.TARGET_REPO ?? "vitatAkhil/node-schedule";
 	const lines: string[] = [];
 
@@ -200,10 +255,11 @@ function buildMarkdown(
 		lines.push(``);
 		for (const j of merged) {
 			const link = j.prUrl ?? `https://github.com/${targetRepo}/pull/${j.prNumber}`;
-			const testResults = j.testResultsData
-				?.map((t) => `Run ${t.run}: ${t.passed ? "pass" : "fail"}`)
-				.join(", ") ?? "(none)";
-			lines.push(`- [PR #${j.prNumber}](${link}): ${j.title ?? j.id} — tests: ${testResults}, gate: ${j.gateResult ?? "ok"}`);
+			const testResults = j.testResultsData ?? j.testResults;
+			const testSummary = Array.isArray(testResults) && testResults.length > 0
+				? `${testResults.filter(t => t.passed).length}/${testResults.length} passed`
+				: "not run";
+			lines.push(`- [PR #${j.prNumber}](${link}): ${j.title ?? j.id} — tests: ${testSummary}, gate: ${j.gateResult ?? "ok"}`);
 		}
 		lines.push(``);
 	}
@@ -253,7 +309,8 @@ function buildMarkdown(
 	lines.push(`- Rounds: ${roundsCompleted}`);
 	lines.push(`- Jobs tried: ${tried}`);
 	lines.push(`- Total Tirion rounds: ${totalTirionRounds}`);
-	lines.push(`- Total Tirion time: ${((totalTirionTime ?? 0) / 60000).toFixed(1)} min`);
+	const tirionTimeStr = totalTirionTime > 0 ? `${((totalTirionTime ?? 0) / 60000).toFixed(1)} min` : "time not recorded";
+	lines.push(`- Total Tirion time: ${tirionTimeStr}`);
 	lines.push(`- Open SonarQube issues (start): ${sonarIssuesStart}`);
 	lines.push(`- Model: local — $0: ${modelName} on this computer's GPU`);
 	lines.push(``);

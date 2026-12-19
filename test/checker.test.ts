@@ -63,6 +63,12 @@ function tmpEnv(): { base: string; runsDir: string; targetDir: string } {
 	spawnSync("git", ["remote", "add", "origin", originDir], { cwd: targetDir });
 	spawnSync("git", ["push", "-u", "origin", "master"], { cwd: targetDir });
 
+		// Make git config --get remote.origin.url return the fork URL
+		// so the fork check passes, but redirect actual fetch/push/pull
+		// to the local bare repo via insteadOf.
+		spawnSync("git", ["config", "remote.origin.url", "https://github.com/vitatAkhil/node-schedule.git"], { cwd: targetDir });
+		spawnSync("git", ["config", `url.${originDir}.insteadOf`, "https://github.com/vitatAkhil/node-schedule.git"], { cwd: targetDir });
+
 	return { base, runsDir, targetDir };
 }
 

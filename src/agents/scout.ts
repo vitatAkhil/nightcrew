@@ -314,9 +314,12 @@ export function createScoutTool(nightDir: string) {
 			"Run the Scout: run tests, list outdated packages, read SonarQube issues.",
 		inputSchema: {},
 		execute: async () => {
-			// Read target from state (set by CLI) and any prior scout progress
+			// Read target from state (set by runNight) — no fallback
 			const state = readState<ScoutState>(`${nightDir}/state.json`);
-			const target = state?.target ?? process.cwd();
+			if (!state?.target) {
+				throw new Error("no target in state.json");
+			}
+			const target = state.target;
 
 			const scout: NonNullable<ScoutState["scout"]> = {
 				testsDone: state?.scout?.testsDone ?? false,

@@ -29,6 +29,7 @@ import { createJobsTool } from "./agents/jobs.js";
 import { createReportTool } from "./agents/report.js";
 import { readState, writeState } from "./state.js";
 import { appendLog, toIsoWithTz } from "./log.js";
+import { resolve } from "node:path";
 
 // ─── Time helpers ────────────────────────────────────────────────────
 
@@ -326,6 +327,8 @@ async function reCheckGates(nightDir: string, round: number, fetchFn?: typeof fe
  * @param until - optional --until HH:MM override for stop time
  */
 export async function runNight(nightDir: string, target: string, until?: string) {
+	const resolvedTarget = resolve(target);
+
 	const nightStart = new Date();
 	const stopTime = getStopTime(until, nightStart);
 	const lastJobTime = getLastJobTime(nightStart);
@@ -357,9 +360,14 @@ export async function runNight(nightDir: string, target: string, until?: string)
 	// Use restored times on resume, freshly computed times on new runs
 	const effectiveStop = roundState.stopTime ?? stopTime;
 	const effectiveLastJob = roundState.lastJobTime ?? lastJobTime;
-	// Persist computed boundaries
+	// Persist computed boundaries and the target path so the Scout and jobs tools
+	// always read the correct target from state.json instead of falling back.
 	roundState.stopTime = effectiveStop;
 	roundState.lastJobTime = effectiveLastJob;
+	saveRoundState(nightDir, roundState);
+	// Persist target alongside already-saved roundState (preserve existing fields)
+	const currentState = readState(`${nightDir}/state.json`) ?? {};
+	writeState(`${nightDir}/state.json`, { ...currentState, target: resolvedTarget });
 
 	const startTime = Date.now();
 
@@ -384,17 +392,17 @@ export async function runNight(nightDir: string, target: string, until?: string)
 			try {
 				const saved = JSON.parse(readFileSync(`${nightDir}/checkpoint.json`, "utf8"));
 				result = await runner.resume(workflow, {
-					input: { target, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
+					input: { target: resolvedTarget, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
 				}, { checkpoint: saved.checkpoint });
 			} catch (err) {
 				// If resume fails, try fresh
 				result = await runner.run(workflow, {
-					input: { target, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
+					input: { target: resolvedTarget, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
 				});
 			}
 		} else {
 			result = await runner.run(workflow, {
-				input: { target, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
+				input: { target: resolvedTarget, doneJobIds: roundState.doneJobIds, gaveUpIds: roundState.gaveUpIds }
 			});
 		}
 
@@ -467,7 +475,7 @@ export async function runNight(nightDir: string, target: string, until?: string)
 	const reportWorkflow = createReportWorkflow();
 	await runner.run(reportWorkflow, {
 		input: {
-			target,
+target: resolvedTarget,
 			roundsCompleted: roundState.roundsCompleted,
 			doneJobIds: roundState.doneJobIds,
 			gaveUpIds: roundState.gaveUpIds,

@@ -6,6 +6,9 @@
  *   - parseTimeValue: relative and absolute parsing
  *   - runNight with until "+3s": stop cleanly and write report
  *   - round skip: Lead does not pick finished job ids
+ *   - state.json keeps the --target path (not process.cwd())
+ *   - no target in state.json stops the scout with "no target in state.json"
+ *   - jobs tool fork check gives up when origin is not a fork
  */
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
@@ -13,6 +16,7 @@ import { rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -233,6 +237,184 @@ test("Lead skips job ids already finished in state", async () => {
 			"new job sonar-AXX002 should be created"
 		);
 	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// 5. state.json has the target after the night starts (not process.cwd())
+// ---------------------------------------------------------------------------
+
+test("runNight saves target in state.json before Scout runs", async () => {
+	const { base, night } = tmpNight();
+	// Use a target directory distinct from process.cwd()
+	const targetDir = join(base, "target-repo");
+	mkdirSync(targetDir, { recursive: true });
+	writeFileSync(join(targetDir, "README.md"), "# target");
+
+	// Seed scout so it does nothing (all parts done)
+	writeFileSync(join(night, "scout.json"), JSON.stringify({
+		flakyTests: [],
+		outdatedPackages: [],
+		sonarQubeIssues: [],
+	}));
+
+	const savedTz = process.env.NIGHT_TZ;
+	const savedStop = process.env.NIGHT_STOP;
+	const savedLastJob = process.env.NIGHT_LAST_JOB;
+	const savedIdle = process.env.NIGHTTRACE_IDLE_MS;
+	const savedRunsDir = process.env.NIGHTTRACE_RUNS_DIR;
+
+	process.env.NIGHT_TZ = "Asia/Kolkata";
+	process.env.NIGHT_STOP = "+3s";
+	process.env.NIGHT_LAST_JOB = "+2s";
+	process.env.NIGHTTRACE_IDLE_MS = "200";
+	process.env.NIGHTTRACE_RUNS_DIR = __nightRunsDir;
+
+	try {
+		const { runNight } = await import("../dist/night.js");
+
+		const deadline = Date.now() + 15000;
+		await runNight(night, targetDir);
+
+		assert.ok(Date.now() < deadline, "should complete within 15 seconds");
+
+		// state.json should have the target path, not process.cwd()
+		const state = JSON.parse(readFileSync(join(night, "state.json"), "utf8"));
+		assert.strictEqual(
+			state.target,
+			targetDir,
+			"state.json target must be the directory passed to runNight"
+		);
+		assert.notStrictEqual(
+			state.target,
+			process.cwd(),
+			"state.json target must not be process.cwd()"
+		);
+	} finally {
+		if (savedTz !== undefined) process.env.NIGHT_TZ = savedTz;
+		else delete process.env.NIGHT_TZ;
+		if (savedStop !== undefined) process.env.NIGHT_STOP = savedStop;
+		else delete process.env.NIGHT_STOP;
+		if (savedLastJob !== undefined) process.env.NIGHT_LAST_JOB = savedLastJob;
+		else delete process.env.NIGHT_LAST_JOB;
+		if (savedIdle !== undefined) process.env.NIGHTTRACE_IDLE_MS = savedIdle;
+		else delete process.env.NIGHTTRACE_IDLE_MS;
+		if (savedRunsDir !== undefined) process.env.NIGHTTRACE_RUNS_DIR = savedRunsDir;
+		else delete process.env.NIGHTTRACE_RUNS_DIR;
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// 6. Scout fails when no target in state.json (no process.cwd() fallback)
+// ---------------------------------------------------------------------------
+
+test("scout throws 'no target in state.json' when state has no target", async () => {
+	const { base, night } = tmpNight();
+
+	// state.json with no target field
+	writeFileSync(join(night, "state.json"), JSON.stringify({
+		step: "init",
+	}));
+
+	try {
+		const { createScoutTool } = await import("../dist/agents/scout.js");
+		const tool = createScoutTool(night);
+		await assert.rejects(
+			tool.execute({}),
+			/\bno target in state\.json\b/
+		);
+	} finally {
+		cleanup(base);
+	}
+});
+
+// ---------------------------------------------------------------------------
+// 7. Jobs fork check: non-fork origin gives up all jobs
+// ---------------------------------------------------------------------------
+
+test("jobs give up when target origin is not a fork", async () => {
+	const base = join(tmpdir(), `nightcrew-jobs-fork-${Date.now()}`);
+	const night = join(base, "night");
+	const targetDir = join(base, "target");
+	const fakeOrigin = join(base, "fake-origin.git");
+	mkdirSync(night, { recursive: true });
+	mkdirSync(join(night, "jobs"), { recursive: true });
+	mkdirSync(fakeOrigin, { recursive: true });
+
+	// Create a bare "origin" (not a fork URL)
+	spawnSync("git", ["init", "--bare"], { cwd: fakeOrigin });
+
+	// Create target repo whose origin is the fake bare repo (not a fork)
+	mkdirSync(targetDir, { recursive: true });
+	spawnSync("git", ["init"], { cwd: targetDir });
+	spawnSync("git", ["config", "user.email", "test@nightcrew"], { cwd: targetDir });
+	spawnSync("git", ["config", "user.name", "Test"], { cwd: targetDir });
+	writeFileSync(join(targetDir, "README.md"), "# target");
+	spawnSync("git", ["add", "-A"], { cwd: targetDir });
+	spawnSync("git", ["commit", "-m", "initial"], { cwd: targetDir });
+	spawnSync("git", ["remote", "add", "origin", fakeOrigin], { cwd: targetDir });
+
+	// Seed state with a queued job
+	writeFileSync(
+		join(night, "jobs", "pkg-upgrade-express.json"),
+		JSON.stringify({
+			id: "pkg-upgrade-express",
+			kind: "package-upgrade",
+			title: "Upgrade express",
+			riskScore: 20,
+			files: ["package.json"],
+			status: "queued",
+			lastStep: "",
+			attempts: 0,
+		}, null, 2)
+	);
+	writeFileSync(
+		join(night, "state.json"),
+		JSON.stringify({
+			step: "lead",
+			target: targetDir,
+			jobs: {
+				"pkg-upgrade-express": {
+					id: "pkg-upgrade-express",
+					kind: "package-upgrade",
+					title: "Upgrade express",
+					riskScore: 20,
+					files: ["package.json"],
+					status: "queued",
+					lastStep: "",
+					attempts: 0,
+				},
+			},
+		}, null, 2)
+	);
+
+	const savedGh = process.env.GH_BIN;
+	const savedSonar = process.env.SONAR_HOST_URL;
+	// Point gh and Sonar at no-ops so no network is needed
+	const fakeGh = join(base, "fake-gh");
+	writeFileSync(fakeGh, "#!/bin/sh\nexit 0\n");
+	spawnSync("chmod", ["+x", fakeGh]);
+	process.env.GH_BIN = fakeGh;
+	process.env.SONAR_HOST_URL = "http://127.0.0.1:9";
+
+	try {
+		const { createJobsTool } = await import("../dist/agents/jobs.js");
+		const jobsTool = createJobsTool(night);
+		await jobsTool.execute({});
+
+		// Job should be gave-up with the fork-check reason
+		const jobFile = readFileSync(join(night, "jobs", "pkg-upgrade-express.json"), "utf8");
+		const job = JSON.parse(jobFile);
+		assert.strictEqual(job.status, "gave-up", "job should be gave-up");
+		assert.ok(
+			(job.gaveUpReason || "").includes("not the fork"),
+			`gaveUpReason should mention fork check: ${job.gaveUpReason}`
+		);
+	} finally {
+		if (savedGh) process.env.GH_BIN = savedGh; else delete process.env.GH_BIN;
+		if (savedSonar) process.env.SONAR_HOST_URL = savedSonar; else delete process.env.SONAR_HOST_URL;
 		cleanup(base);
 	}
 });
